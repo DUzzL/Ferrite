@@ -12,10 +12,10 @@ marks pre-release research builds.
 - **Entity tick monitor crash with parallel entity ticking.** Shared counters are thread-safe.
 - **Mob cramming pushes and damage follow vanilla.** Pairs were pushed half as hard as vanilla, the damage roll counted a different set of entities, and sleeping mobs and mobs outside ticking range took part. Still mob against mob only: players, minecarts and boats next to a mob are not counted.
 - **Climate tree is built like vanilla 26.3.** Node size 19 and vanilla's bucket order; the tree shape is tested against dumps from the 26.3 jar.
-- **Ore oracle crash with Lithium (#24).** Section copies go through the public constructor, and an oracle failure no longer aborts the feature.
+- **Ore oracle and Lithium (#24).** Section copies go through the public constructor, which is where Lithium sets up its per-section data, and an oracle failure no longer aborts the feature.
 - **Furnaces filled from saved data or item components start smelting.** The ticker gate left them frozen until a block update.
 - **Entity queries find tall paintings and entities that grow in place.**
-- **A panic in native code no longer takes the JVM down.** Every native entry point catches it and Java falls back to vanilla for that call.
+- **A panic in native code no longer takes the JVM down.** Every native entry point catches it. Cramming, redstone, entity physics and surface rules then run the vanilla path for that call instead of applying a partial result.
 - **Malformed input at the JNI boundary.** Unaligned physics snapshots, truncated surface bytecode, backward jumps and oversized counts are rejected instead of read.
 - **Native library selection.** A JVM reporting `Darwin` got the Windows DLL; platforms without a bundled library now fall back to vanilla with one log line.
 - **`/ferrite` subcommands that need the native library (#21).** They report `native unavailable` instead of throwing.
@@ -24,7 +24,9 @@ marks pre-release research builds.
 
 ### Changed
 - **`fabric.mod.json` requires Java 25**, matching the class files.
-- **Tests run under Fabric Loader.** One test loads every server-side mixin target, so a mixin that no longer applies fails the build.
+- **The jar carries `LICENSES.md`** (third-party notices); the sources jar no longer carries the compiled natives.
+- **Local builds on Intel Macs** build the x86_64 library instead of the arm64 one.
+- **Tests run under Fabric Loader.** One test loads every server-side mixin target, so a mixin that no longer applies fails the build. Another loads the native library and sends a cramming batch across JNI.
 
 ## [0.7.5-alpha] - 2026-10-23
 
