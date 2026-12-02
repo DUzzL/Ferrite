@@ -1,11 +1,13 @@
 //! Process-wide seed-derived worldgen state.
 //!
-//! Built once at world load via `init_worldgen_state(seed)` followed
+//! Built at world load via `init_worldgen_init(seed)` followed
 //! by `register_noise(...)` for each named `NormalNoise.NoiseParameters`
 //! entry the JVM exposes from its registry, then `finalize()`. After
-//! finalization, `worldgen_state()` returns a read-only handle that
-//! every Rust evaluator (surface, density functions, climate, etc.)
-//! can query without crossing JNI again.
+//! finalization, `worldgen_state()` returns a shared read-only handle
+//! that every Rust evaluator (surface, density functions, climate, etc.)
+//! can query without crossing JNI again. Loading another world in the
+//! same JVM starts over with `init_worldgen_init`, which withdraws the
+//! published state until the new one is finalized.
 //!
 //! Architectural rationale: see `docs/SEED_DRIVEN_DISPATCH.md`. The
 //! single-i64 seed handoff is the cheapest possible JNI boundary; the
@@ -27,7 +29,7 @@
 //! `PositionalRandomFactory.fromHashOf(Identifier).default → fromHashOf(name.toString())`.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use crate::climate::{ParameterPoint, RTree, TargetPoint};
 use crate::density::{DensityFunction, FunctionContext};
@@ -98,23 +100,26 @@ struct WorldgenBuilder {
 }
 
 static BUILDER: Mutex<Option<WorldgenBuilder>> = Mutex::new(None);
-static WORLDGEN_STATE: OnceLock<WorldgenState> = OnceLock::new();
+static WORLDGEN_STATE: RwLock<Option<Arc<WorldgenState>>> = RwLock::new(None);
+
+/// The builder only holds plain data, so a panic while it was locked
+/// leaves nothing half-updated that a later caller could trip over.
+fn builder() -> MutexGuard<'static, Option<WorldgenBuilder>> {
+    BUILDER.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Begin a fresh worldgen-state build. Discards any in-progress build
-/// (a re-init mid-build means the previous world load was abandoned).
-///
-/// Returns `Err` if the state has already been finalized — finalization
-/// is one-shot per process. Re-loading a world in the same JVM is rare
-/// and not currently supported here; if it becomes a need, swap
-/// `OnceLock` for a parking-lot RwLock.
+/// (a re-init mid-build means the previous world load was abandoned)
+/// and withdraws a previously finalized state, so queries answer "not
+/// available" instead of serving the previous world's seed while the
+/// new state is being built. Callers that still hold the old state
+/// keep it alive until they are done.
 pub fn init_worldgen_init(seed: i64) -> Result<(), &'static str> {
-    if WORLDGEN_STATE.get().is_some() {
-        return Err("worldgen state already finalized");
-    }
+    *WORLDGEN_STATE.write().unwrap_or_else(|e| e.into_inner()) = None;
     let root_random = XoroshiroRandomSource::from_legacy_seed(seed);
     let mut root_random_mut = root_random;
     let root_factory = root_random_mut.fork_positional();
-    *BUILDER.lock().unwrap() = Some(WorldgenBuilder {
+    *builder() = Some(WorldgenBuilder {
         seed,
         root_factory,
         noises: HashMap::new(),
@@ -132,7 +137,7 @@ pub fn register_density_function(
     bytecode: &[u8],
 ) -> Result<(), String> {
     let df = crate::density::parse_bytecode(bytecode)?;
-    let mut guard = BUILDER.lock().unwrap();
+    let mut guard = builder();
     let builder = guard.as_mut().ok_or_else(|| "init_worldgen_init not called".to_string())?;
     builder.density_functions.insert(name.to_string(), df);
     Ok(())
@@ -147,7 +152,7 @@ pub fn register_density_function(
 pub fn register_biome_entries(
     entries: impl IntoIterator<Item = (ParameterPoint, i32)>,
 ) -> Result<(), &'static str> {
-    let mut guard = BUILDER.lock().unwrap();
+    let mut guard = builder();
     let builder = guard.as_mut().ok_or("init_worldgen_init not called")?;
     builder.biome_entries.extend(entries);
     Ok(())
@@ -160,7 +165,7 @@ pub fn register_biome_entries(
 /// `name` must be the full identifier string (e.g.
 /// `"minecraft:temperature"`) — that's what vanilla hashes.
 pub fn register_noise(name: &str, parameters: NoiseParameters) -> Result<(), &'static str> {
-    let mut guard = BUILDER.lock().unwrap();
+    let mut guard = builder();
     let builder = guard.as_mut().ok_or("init_worldgen_init not called")?;
     let mut child = builder.root_factory.from_hash_of(name);
     let noise = NormalNoise::create(&mut child, parameters);
@@ -171,7 +176,7 @@ pub fn register_noise(name: &str, parameters: NoiseParameters) -> Result<(), &'s
 /// Seal the build and publish it as the global worldgen state.
 /// Subsequent `register_noise` calls fail.
 pub fn finalize_worldgen_init() -> Result<(), &'static str> {
-    let builder = BUILDER.lock().unwrap().take().ok_or("nothing to finalize")?;
+    let builder = builder().take().ok_or("nothing to finalize")?;
     let biome_tree = if builder.biome_entries.is_empty() {
         None
     } else {
@@ -184,24 +189,25 @@ pub fn finalize_worldgen_init() -> Result<(), &'static str> {
         biome_tree,
         density_functions: builder.density_functions,
     };
-    WORLDGEN_STATE.set(state).map_err(|_| "worldgen state already finalized")
+    *WORLDGEN_STATE.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(state));
+    Ok(())
 }
 
-/// Read-only access to the finalized state. Returns `None` until
-/// `finalize_worldgen_init` succeeds.
-pub fn worldgen_state() -> Option<&'static WorldgenState> {
-    WORLDGEN_STATE.get()
+/// Shared handle to the finalized state. Returns `None` until
+/// `finalize_worldgen_init` succeeds, and again while a later world's
+/// state is being built.
+pub fn worldgen_state() -> Option<Arc<WorldgenState>> {
+    WORLDGEN_STATE.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // The static OnceLock is shared across tests — we can't test the
-    // full init→finalize→read cycle in isolation without poisoning the
-    // global. Instead, build a fresh `WorldgenState` directly and
-    // exercise the lookup API. The init/register/finalize flow is
-    // exercised end-to-end from Java at world load.
+    // The published state is one global shared by all tests, so only
+    // `second_world_replaces_the_first` goes through init/finalize. The
+    // other tests build a fresh `WorldgenState` directly and exercise
+    // the lookup API.
 
     fn build_state(seed: i64, names: &[&str]) -> WorldgenState {
         let mut root_random = XoroshiroRandomSource::from_legacy_seed(seed);
@@ -257,5 +263,38 @@ mod tests {
             s1.get_noise("minecraft:erosion").unwrap().max_value(),
             s2.get_noise("minecraft:erosion").unwrap().max_value(),
         );
+    }
+
+    /// A second world loaded in the same JVM must get its own seed, and
+    /// nothing may be served from the first world while it is built.
+    #[test]
+    fn second_world_replaces_the_first() {
+        let name = "minecraft:temperature";
+        let params = || NoiseParameters::new(-3, vec![1.0, 1.0, 1.0, 1.0]);
+
+        init_worldgen_init(42).unwrap();
+        register_noise(name, params()).unwrap();
+        finalize_worldgen_init().unwrap();
+        let first = worldgen_state().expect("first world published");
+        assert_eq!(first.seed, 42);
+        let first_sample = first.sample_noise(name, 1.5, 2.5, 3.5).unwrap();
+
+        init_worldgen_init(43).unwrap();
+        assert!(worldgen_state().is_none(), "old state must be withdrawn during the rebuild");
+        // A caller that fetched the first state earlier can still finish with it.
+        assert_eq!(first.sample_noise(name, 1.5, 2.5, 3.5), Some(first_sample));
+
+        register_noise(name, params()).unwrap();
+        finalize_worldgen_init().unwrap();
+        let second = worldgen_state().expect("second world published");
+        assert_eq!(second.seed, 43);
+        assert_eq!(
+            second.sample_noise(name, 1.5, 2.5, 3.5),
+            build_state(43, &[name]).sample_noise(name, 1.5, 2.5, 3.5),
+        );
+        assert_ne!(second.sample_noise(name, 1.5, 2.5, 3.5), Some(first_sample));
+
+        // Finalizing twice without a new init has nothing to publish.
+        assert!(finalize_worldgen_init().is_err());
     }
 }

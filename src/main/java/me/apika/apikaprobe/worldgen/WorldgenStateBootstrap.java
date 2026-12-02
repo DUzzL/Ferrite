@@ -94,7 +94,7 @@ public final class WorldgenStateBootstrap {
 		capturedWorldSeed = seed;
 		if (!RustBridge.initWorldgenState(seed)) {
 			ExampleMod.LOGGER.warn(
-					"[worldgen-init] initWorldgenState returned false (seed={}) — Rust state already finalized?",
+					"[worldgen-init] initWorldgenState returned false (seed={})",
 					seed);
 			return;
 		}
@@ -610,9 +610,20 @@ public final class WorldgenStateBootstrap {
 		return identifiedRouterDfs;
 	}
 
-	/** Server stopped: release references to live DensityFunction objects of the old world. */
-	public static void clearWorldReferences() {
+	/**
+	 * Server stopped: forget everything derived from the closed world and
+	 * re-arm the bootstrap. The next overworld load in this JVM (another
+	 * singleplayer world) then rebuilds the Rust state for its own seed;
+	 * {@code initWorldgenState} withdraws the old state when it starts.
+	 */
+	public static void onServerStopped() {
+		registeredNames = Collections.emptyList();
+		registeredBiomeNames = Collections.emptyList();
+		registeredDensityFunctionNames = Collections.emptyList();
 		identifiedRouterDfs = Collections.emptyMap();
+		fingerprintToName = Collections.emptyMap();
+		capturedWorldSeed = 0L;
+		initialized.set(false);
 	}
 
 	/** Hex-bytecode fingerprint of every registered Marker's inner

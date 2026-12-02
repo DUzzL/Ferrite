@@ -75,6 +75,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_initAquifer<'local>(
         let Some(state) = worldgen_state() else {
             return 0;
         };
+        let state = state.as_ref();
 
         // Aquifer random factory: `root.split("minecraft:aquifer").nextSplitter()`.
         // Vanilla's `randomDeriver.split(Identifier.ofVanilla("aquifer"))`
@@ -164,6 +165,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_applyAquifer<'local>(
         let Some(state) = worldgen_state() else {
             return RESULT_NONE;
         };
+        let state = state.as_ref();
 
         // Reconstitute &mut from the leaked Box. The handle stays valid
         // until `freeAquifer` is called.

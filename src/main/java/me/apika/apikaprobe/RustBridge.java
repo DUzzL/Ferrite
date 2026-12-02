@@ -273,8 +273,11 @@ public class RustBridge {
    * {@link #finalizeWorldgenState}. After finalization the Rust side
    * can sample any named noise without crossing JNI per-position.
    *
-   * <p>Returns true on success, false if Rust rejected the call
-   * (e.g. state already finalized this process).
+   * <p>Calling this again for another world withdraws the state of the
+   * previous one; Rust queries answer "not available" until the new
+   * build is finalized.
+   *
+   * <p>Returns true on success, false if Rust rejected the call.
    */
   public static native boolean initWorldgenState(long seed);
 

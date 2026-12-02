@@ -140,7 +140,7 @@ public class ExampleMod implements ModInitializer {
 			me.apika.apikaprobe.redstone.FerriteRedstoneController.clearHandlers();
 			PreChunkDispatcher.onServerStopped();
 			ChunkForcer.onServerStopped();
-			WorldgenStateBootstrap.clearWorldReferences();
+			WorldgenStateBootstrap.onServerStopped();
 			me.apika.apikaprobe.monitor.FeatureTiming.reset();
 			me.apika.apikaprobe.entity.CrammingDispatcher.onServerStopped();
 			me.apika.apikaprobe.entity.PhysicsDispatcher.onServerStopped();
