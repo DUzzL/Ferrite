@@ -178,10 +178,19 @@ dependencies {
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	// Runs the tests inside Fabric Loader's class loader, so game classes are
+	// loaded with the mixins applied (see MixinApplyTest).
+	testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
 }
 
 tasks.test {
 	useJUnitPlatform()
+	// Loader writes its cache and the mod may write config files: keep both
+	// out of the project directory.
+	def testRunDir = layout.buildDirectory.dir("test-run").get().asFile
+	workingDir = testRunDir
+	doFirst { testRunDir.mkdirs() }
+	systemProperty "fabric.side", "server"
 }
 
 // ---------------------------------------------------------------------------
