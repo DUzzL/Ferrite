@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -112,18 +113,37 @@ public final class FerriteConfig {
 	private static void save() {
 		Path path = file();
 		try {
-			if (STATE.isEmpty()) {
-				Files.deleteIfExists(path);
-				return;
-			}
-			Path tmp = path.resolveSibling(FILE_NAME + ".tmp");
-			try (Writer out = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
-				STATE.store(out, "Ferrite module toggles; managed by /ferrite commands, deltas from defaults only");
-			}
-			Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING,
-					StandardCopyOption.ATOMIC_MOVE);
+			saveTo(path, STATE);
 		} catch (IOException e) {
 			ExampleMod.LOGGER.warn("[config] could not save {}: {}", path, e.getMessage());
+		}
+	}
+
+	static void saveTo(Path path, Properties props) throws IOException {
+		if (props.isEmpty()) {
+			Files.deleteIfExists(path);
+			return;
+		}
+		Path parent = path.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
+		Path tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
+		try {
+			try (Writer out = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+				props.store(out, "Ferrite module toggles; managed by /ferrite commands, deltas from defaults only");
+			}
+			try {
+				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING,
+						StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} catch (IOException | RuntimeException e) {
+			try {
+				Files.deleteIfExists(tmp);
+			} catch (IOException ignored) {}
+			throw e;
 		}
 	}
 }
