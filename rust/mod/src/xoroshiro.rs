@@ -404,7 +404,7 @@ impl LegacyRandomSource {
         loop {
             let sample = self.next(31);
             let modulo = sample % bound;
-            if sample - modulo + (bound - 1) >= 0 {
+            if sample.wrapping_sub(modulo).wrapping_add(bound - 1) >= 0 {
                 return modulo;
             }
         }
@@ -723,6 +723,16 @@ mod tests {
         }
         for (idx, expected) in FIXTURE_SEED0_ENDISLAND_PERMUTATION.iter().enumerate() {
             assert_eq!(p[idx], *expected, "p[{}]", idx);
+        }
+    }
+
+    #[test]
+    fn legacy_next_int_bound_rejection_wraps_without_overflow() {
+        let mut r = LegacyRandomSource::new(12345);
+        let bound = 1_500_000_000;
+        for _ in 0..1000 {
+            let v = r.next_int_bound(bound);
+            assert!((0..bound).contains(&v), "out of range: {}", v);
         }
     }
 }

@@ -49,14 +49,13 @@ impl PriorityQueue {
     }
 
     pub fn offer(&mut self, id: u32, priority: u8) {
-        debug_assert!((priority as usize) < NUM_BUCKETS);
-        // Hard clamp, not just the debug_assert: this queue sits behind a
-        // JNI boundary and a release-mode index panic would abort the JVM.
+        // Hard clamp: priority arrives over JNI and out-of-range values
+        // must clamp into the top bucket rather than panicking on poll().
         let p = (priority as usize).min(NUM_BUCKETS - 1);
         self.buckets[p].push_back(id);
         self.size += 1;
-        if priority as i32 > self.head_priority {
-            self.head_priority = priority as i32;
+        if p as i32 > self.head_priority {
+            self.head_priority = p as i32;
         }
     }
 
@@ -171,5 +170,17 @@ mod tests {
         for expected_p in (0..16u8).rev() {
             assert_eq!(q.poll(), Some(expected_p as u32));
         }
+    }
+
+    #[test]
+    fn priority_above_max_clamps_to_top_bucket() {
+        let mut q = PriorityQueue::new();
+        q.offer(1, 20);
+        q.offer(2, 255);
+        q.offer(3, 3);
+        assert_eq!(q.poll(), Some(1));
+        assert_eq!(q.poll(), Some(2));
+        assert_eq!(q.poll(), Some(3));
+        assert_eq!(q.poll(), None);
     }
 }
