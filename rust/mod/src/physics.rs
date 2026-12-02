@@ -29,6 +29,11 @@ pub const PALETTE_COMPLEX: u8 = 255;
 /// Vanilla-matching epsilon for axis-aligned contact (1e-7 in Shapes.collide).
 const CONTACT_EPS: f64 = 1.0e-7;
 
+/// How far the step-up search box reaches below the entity when it is not
+/// already moving down. Vanilla writes this as the float -1.0E-5F widened
+/// to double, which is not the double -1.0e-5.
+const STEP_SEARCH_BELOW: f64 = -1.0e-5_f32 as f64;
+
 // ============================================================================
 // Geometry primitives
 // ============================================================================
@@ -459,7 +464,7 @@ pub fn collide_entity(
         if !skip_step && max_step > 0.0 && (bl4 || on_ground) && (bl_x || bl_z) {
             let aabb2 = if bl4 { aabb.translate(0.0, adjusted.y, 0.0) } else { aabb };
             let mut aabb3 = aabb2.expand_toward(motion.x, max_step as f64, motion.z);
-            if !bl4 { aabb3 = aabb3.expand_toward(0.0, -1.0e-5, 0.0); }
+            if !bl4 { aabb3 = aabb3.expand_toward(0.0, STEP_SEARCH_BELOW, 0.0); }
 
             let step_result = COLLIDER_SCRATCH.with(|sc| {
                 let step_colliders = &mut sc.borrow_mut().1;
@@ -533,6 +538,13 @@ mod tests {
     fn entity_aabb() -> Aabb {
         // Zombie-ish: 0.6 × 1.95 × 0.6, standing on y=64, centered at x=0.5,z=0.5.
         Aabb { min_x: 0.2, min_y: 64.0, min_z: 0.2, max_x: 0.8, max_y: 65.95, max_z: 0.8 }
+    }
+
+    /// The value vanilla 26.3 passes to expandTowards in Entity.collide.
+    #[test]
+    fn step_search_reaches_as_far_below_as_vanilla() {
+        assert_eq!(STEP_SEARCH_BELOW, -9.999999747378752E-6);
+        assert_ne!(STEP_SEARCH_BELOW, -1.0e-5);
     }
 
     #[test]
