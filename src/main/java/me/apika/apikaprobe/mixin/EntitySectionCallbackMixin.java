@@ -22,7 +22,7 @@ import me.apika.apikaprobe.monitor.EntityQueryMonitor;
  * incremental cell update.
  */
 @Mixin(targets = "net.minecraft.world.level.entity.PersistentEntitySectionManager$Callback")
-public abstract class EntitySectionCallbackMixin {
+public abstract class EntitySectionCallbackMixin implements me.apika.apikaprobe.spatial.SectionHolder {
 	@Shadow @Final private EntityAccess entity;
 	@Shadow private long currentSectionKey;
 	@Shadow private net.minecraft.world.level.entity.EntitySection<?> currentSection;
@@ -37,16 +37,19 @@ public abstract class EntitySectionCallbackMixin {
 			long oldPacked = holder.ferrite$packedPos();
 			long newPacked = pos.asLong();
 			holder.ferrite$setPackedPos(newPacked);
-			// Refresh extents so entities that grew (slimes) stay covered.
+			// Extents are not refreshed here: the box is still the old one at
+			// this point. EntityCellMixin reports growth once the box is set.
 			me.apika.apikaprobe.spatial.SectionExtents section =
 					(me.apika.apikaprobe.spatial.SectionExtents) currentSection;
-			net.minecraft.world.phys.AABB bb = entity.getBoundingBox();
-			section.ferrite$growExtents(
-					(float) (Math.max(bb.getXsize(), bb.getZsize()) * 0.5), (float) bb.getYsize());
 			me.apika.apikaprobe.spatial.SectionGrid grid = section.ferrite$grid();
 			if (grid != null) {
 				grid.onMove(entity, oldPacked, newPacked);
 			}
 		}
+	}
+
+	@Override
+	public me.apika.apikaprobe.spatial.SectionExtents ferrite$extents() {
+		return (me.apika.apikaprobe.spatial.SectionExtents) currentSection;
 	}
 }

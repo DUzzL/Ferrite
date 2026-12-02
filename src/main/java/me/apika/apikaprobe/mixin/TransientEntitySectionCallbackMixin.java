@@ -9,11 +9,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import net.minecraft.world.level.entity.EntityAccess;
 import net.minecraft.world.level.entity.EntitySection;
-import net.minecraft.world.phys.AABB;
 
 import me.apika.apikaprobe.spatial.CellHolder;
 import me.apika.apikaprobe.spatial.EntityCellIndex;
 import me.apika.apikaprobe.spatial.SectionExtents;
+import me.apika.apikaprobe.spatial.SectionHolder;
 
 /**
  * Client-side twin of EntitySectionCallbackMixin: keeps the cached packed
@@ -22,7 +22,7 @@ import me.apika.apikaprobe.spatial.SectionExtents;
  * counters here; the interleave probe is a server-side question.
  */
 @Mixin(targets = "net.minecraft.world.level.entity.TransientEntitySectionManager$Callback")
-public abstract class TransientEntitySectionCallbackMixin {
+public abstract class TransientEntitySectionCallbackMixin implements SectionHolder {
 	@Shadow @Final private EntityAccess entity;
 	@Shadow private EntitySection<?> currentSection;
 
@@ -33,14 +33,17 @@ public abstract class TransientEntitySectionCallbackMixin {
 			long oldPacked = holder.ferrite$packedPos();
 			long newPacked = entity.blockPosition().asLong();
 			holder.ferrite$setPackedPos(newPacked);
+			// Extents are reported by EntityCellMixin once the box is set.
 			SectionExtents section = (SectionExtents) currentSection;
-			AABB bb = entity.getBoundingBox();
-			section.ferrite$growExtents(
-					(float) (Math.max(bb.getXsize(), bb.getZsize()) * 0.5), (float) bb.getYsize());
 			me.apika.apikaprobe.spatial.SectionGrid grid = section.ferrite$grid();
 			if (grid != null) {
 				grid.onMove(entity, oldPacked, newPacked);
 			}
 		}
+	}
+
+	@Override
+	public SectionExtents ferrite$extents() {
+		return (SectionExtents) currentSection;
 	}
 }
