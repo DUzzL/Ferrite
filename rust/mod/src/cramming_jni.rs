@@ -30,7 +30,8 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_computeCramming<'loca
 
         // Buffer resolution must never panic across the JNI boundary; any
         // failure here means we can't safely read or write, so we return
-        // silently and Java applies no deltas this tick.
+        // without echoing the entity ids. Java checks the echo and runs
+        // vanilla cramming for the tick when it is missing.
         let Some(req_ptr) = env.get_direct_buffer_address(&requests_buf).ok() else {
             return;
         };
@@ -71,7 +72,8 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_computeCramming<'loca
             true
         });
         if !ok {
-            // Kernel panicked mid-write; zero all outputs so Java applies no stale deltas.
+            // Kernel panicked mid-write; zero all outputs, including the id
+            // echo, so Java discards the batch and runs vanilla cramming.
             for r in results.iter_mut() {
                 *r = CrammingResult::default();
             }

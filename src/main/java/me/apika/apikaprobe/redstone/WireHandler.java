@@ -644,6 +644,18 @@ public class WireHandler {
 	}
 
 	/**
+	 * Puts the wires a native batch drained back into {@link #search} and
+	 * clears their batch marks, so the Java path computes the same network.
+	 */
+	private void abandonRustBatch(int n) {
+		for (int i = 0; i < n; i++) {
+			rustWires[i].rustIndex = -1;
+			search.offer(rustWires[i]);
+			rustWires[i] = null;
+		}
+	}
+
+	/**
 	 * Phase 2 batch path: drains {@link #search}, serializes all wires
 	 * + connectivity into the shared request buffer, calls the Rust
 	 * BFS kernel, and seeds the {@link #updates} queue with wires whose
@@ -709,14 +721,11 @@ public class WireHandler {
 					RedstoneHandoff.RESULT_BUF,
 					n);
 		} catch (UnsatisfiedLinkError | RuntimeException e) {
-			// Native blew up — re-seed search with our drained wires so
-			// the Java fallback path runs cleanly. Clear rustIndex marks
-			// to keep state clean.
-			for (int i = 0; i < n; i++) {
-				rustWires[i].rustIndex = -1;
-				search.offer(rustWires[i]);
-				rustWires[i] = null;
-			}
+			changed = -1;
+		}
+		if (changed < 0) {
+			// Native threw or reported that it computed nothing.
+			abandonRustBatch(n);
 			return false;
 		}
 
@@ -848,13 +857,11 @@ public class WireHandler {
 					RedstoneHandoff.AC_RESULT_BUF,
 					n);
 		} catch (UnsatisfiedLinkError | RuntimeException e) {
-			// Native blew up — re-seed search with our drained wires so
-			// the fallback path runs cleanly. Clear rustIndex marks.
-			for (int i = 0; i < n; i++) {
-				rustWires[i].rustIndex = -1;
-				search.offer(rustWires[i]);
-				rustWires[i] = null;
-			}
+			changed = -1;
+		}
+		if (changed < 0) {
+			// Native threw or reported that it computed nothing.
+			abandonRustBatch(n);
 			return false;
 		}
 

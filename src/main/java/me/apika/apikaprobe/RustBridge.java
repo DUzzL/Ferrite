@@ -120,8 +120,9 @@ public class RustBridge {
   /**
    * Runs the wire-power BFS on a serialized network. Returns the number
    * of populated RedstoneResult entries in `results` (i.e. how many
-   * wire positions changed power and need a Java-side setBlockState).
-   * See [RedstoneHandoff] for buffer layout.
+   * wire positions changed power and need a Java-side setBlockState),
+   * or -1 if nothing could be computed; the caller then runs the Java
+   * path. See [RedstoneHandoff] for buffer layout.
    */
   public static native int computeRedstoneBfs(
       java.nio.ByteBuffer requests,
@@ -134,7 +135,8 @@ public class RustBridge {
    * flags, per-edge direction) and richer results (new power, new flow-in,
    * resolved iFlowDir, result flags). Results are emitted in priority
    * order (descending newPower, FIFO within tier); Java applies them in
-   * returned order without re-sorting through {@code updates}.
+   * returned order without re-sorting through {@code updates}. Returns
+   * -1 if nothing could be computed; the caller then runs the Java path.
    *
    * <p>See {@link me.apika.apikaprobe.redstone.RedstoneHandoff#AC_REQUEST_BUF}
    * for buffer layout and {@code redstone_ac.rs} for the kernel.

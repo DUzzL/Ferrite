@@ -124,11 +124,18 @@ public final class CrammingDispatcher {
 
 		// 2–4. Build, dispatch, read.
 		CrammingHandoff.buildRequests(MOB_SCRATCH, OWN_PASS);
+		CrammingHandoff.markResultsPending();
 		RustBridge.computeCramming(
 			CrammingHandoff.REQUEST_BUF,
 			CrammingHandoff.RESULT_BUF,
 			count
 		);
+		if (!CrammingHandoff.resultsComplete(MOB_SCRATCH.get(0).getId())) {
+			// The kernel bailed out or failed: leave this tick unmarked so
+			// every Mob runs vanilla cramming instead of reading stale deltas.
+			maybeLogKernelFailure();
+			return false;
+		}
 		CrammingHandoff.readResults(count, ACCUM_DX, ACCUM_DZ, NEIGHBOR_COUNT, PUSHABLE_COUNT, CROWDED_COUNT);
 
 		// 5. Apply cramming damage + pushes, damage first as in vanilla.
@@ -187,6 +194,13 @@ public final class CrammingDispatcher {
 		lastOverflowLogNs = now;
 		LOGGER.warn("[cramming-dispatch] {} mobs exceeds MAX_ENTITIES={}, falling back to vanilla",
 				count, CrammingHandoff.MAX_ENTITIES);
+	}
+
+	private static void maybeLogKernelFailure() {
+		long now = System.nanoTime();
+		if (now - lastOverflowLogNs < OVERFLOW_LOG_MIN_GAP_NS) return;
+		lastOverflowLogNs = now;
+		LOGGER.warn("[cramming-dispatch] native batch did not complete, falling back to vanilla");
 	}
 
 	private static void maybeLogDiag() {
