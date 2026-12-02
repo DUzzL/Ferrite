@@ -175,6 +175,12 @@ public final class CrammingDispatcher {
 		return true;
 	}
 
+	/** Drops every reference to the stopped server's levels and entities. */
+	public static void onServerStopped() {
+		COMPLETED_TICK.clear();
+		MOB_SCRATCH.clear();
+	}
+
 	private static void maybeLogOverflow(int count) {
 		long now = System.nanoTime();
 		if (now - lastOverflowLogNs < OVERFLOW_LOG_MIN_GAP_NS) return;

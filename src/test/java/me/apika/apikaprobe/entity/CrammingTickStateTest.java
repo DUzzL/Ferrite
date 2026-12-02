@@ -74,4 +74,19 @@ class CrammingTickStateTest {
 		assertFalse(state.runOnceOnServerThread(world, 9, true, () -> false));
 		assertFalse(state.isCompleted(world, 9));
 	}
+
+	@Test
+	void clearForgetsTheCompletedTickAndItsWorld() {
+		CrammingTickState<Object> state = new CrammingTickState<>();
+		Object world = new Object();
+		assertTrue(state.runOnceOnServerThread(world, 7L, true, () -> true));
+		assertTrue(state.isCompleted(world, 7L));
+
+		state.clear();
+
+		assertFalse(state.isCompleted(world, 7L));
+		// The same tick can be claimed again, e.g. by a new world that
+		// starts at the same game time.
+		assertTrue(state.runOnceOnServerThread(world, 7L, true, () -> true));
+	}
 }

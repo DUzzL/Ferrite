@@ -9,6 +9,7 @@ import java.nio.ByteOrder;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,6 +70,7 @@ public final class ChunkPrewarmer {
 	private static final AtomicLong chunksWarmed = new AtomicLong();
 	private static final AtomicLong warmTotalNs = new AtomicLong();
 	private static final AtomicInteger workerSeq = new AtomicInteger();
+	private static final AtomicLong generation = new AtomicLong();
 
 	private static volatile ExecutorService pool;
 
@@ -87,19 +89,38 @@ public final class ChunkPrewarmer {
 		ExampleMod.LOGGER.info("[prewarm] started with {} worker(s)", workers);
 	}
 
+	/** Server stopped: disable prewarm, drop cached predictions, and shut down workers. */
+	public static synchronized void onServerStopped() {
+		ENABLED = false;
+		generation.incrementAndGet();
+		ExecutorService p = pool;
+		pool = null;
+		if (p != null) {
+			p.shutdownNow();
+		}
+		clear();
+	}
+
 	/** Schedule a prewarm for (cx,cz) if not already cached or inflight,
 	 *  AND the queue isn't saturated. Backpressure (SCHEDULE_BACKPRESSURE)
 	 *  prevents the trigger from dumping hundreds of stale entries that
 	 *  the workers can't drain — the next tick will pick them up if
 	 *  still relevant. */
 	public static boolean schedule(int cx, int cz) {
-		if (!ENABLED) return false;
-		if (pool == null) return false;
+		if (!ENABLED || !RustBridge.NATIVE_AVAILABLE) return false;
+		ExecutorService p = pool;
+		if (p == null) return false;
 		if (inflight.size() >= SCHEDULE_BACKPRESSURE) return false;
 		long key = key(cx, cz);
 		if (cache.containsKey(key)) return false;
 		if (inflight.putIfAbsent(key, Boolean.TRUE) != null) return false;
-		pool.submit(() -> warmChunk(cx, cz, key));
+		long gen = generation.get();
+		try {
+			p.submit(() -> warmChunk(cx, cz, key, gen));
+		} catch (RejectedExecutionException e) {
+			inflight.remove(key);
+			return false;
+		}
 		return true;
 	}
 
@@ -128,10 +149,12 @@ public final class ChunkPrewarmer {
 		return arr[idx];
 	}
 
-	private static void warmChunk(int cx, int cz, long key) {
+	private static void warmChunk(int cx, int cz, long key, long gen) {
 		try {
+			if (!RustBridge.NATIVE_AVAILABLE || !ENABLED || generation.get() != gen) return;
 			concurrent.acquire();
 			try {
+				if (!ENABLED || generation.get() != gen) return;
 				long t0 = System.nanoTime();
 				int[] ids = new int[CELLS_PER_CHUNK];
 				ByteBuffer buf = bufTl.get();
@@ -146,6 +169,7 @@ public final class ChunkPrewarmer {
 						originX, originY, originZ,
 						4, Y_SLOTS, 4, 4, buf);
 				if (written != CELLS_PER_CHUNK) return; // cache stays unfilled
+				if (!ENABLED || generation.get() != gen) return;
 				buf.position(0);
 				buf.asIntBuffer().get(ids, 0, CELLS_PER_CHUNK);
 				cache.put(key, ids);

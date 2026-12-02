@@ -31,6 +31,7 @@ public final class RustBiomeRouter {
 	/** Set once at world load by {@link WorldgenStateBootstrap}. Index =
 	 *  Rust biome ID; entry = the live holder vanilla would have returned. */
 	private static volatile Holder<Biome>[] holdersById = null;
+	private static volatile int generation = 0;
 
 	// Diagnostic counters live on the COLD path only. Per-call hit
 	// tracking was removed: under vanilla's parallel chunkgen worker pool,
@@ -47,6 +48,13 @@ public final class RustBiomeRouter {
 	@SuppressWarnings("unchecked")
 	public static void install(Holder<?>[] entries) {
 		holdersById = (Holder<Biome>[]) entries;
+		generation++;
+	}
+
+	/** Server stopped: release biome holders from the old world and invalidate per-thread slabs. */
+	public static void onServerStopped() {
+		holdersById = null;
+		generation++;
 	}
 
 	/** Per-thread 4×4 slab cache. Vanilla's biome supplier is called
@@ -62,6 +70,7 @@ public final class RustBiomeRouter {
 		int chunkX = Integer.MIN_VALUE;
 		int chunkZ = Integer.MIN_VALUE;
 		int qY = Integer.MIN_VALUE;
+		int gen = -1;
 		final int[] ids = new int[16];
 		final ByteBuffer buf = ByteBuffer.allocateDirect(16 * 4)
 				.order(ByteOrder.nativeOrder());
@@ -80,7 +89,7 @@ public final class RustBiomeRouter {
 	 *  {@link ChunkPrewarmer} as the player approaches; on hit, vanilla's
 	 *  biome supplier returns at memory speed. */
 	public static Holder<Biome> tryRoute(int blockX, int blockY, int blockZ) {
-		if (!ENABLED) return null;
+		if (!ENABLED || !RustBridge.NATIVE_AVAILABLE) return null;
 		Holder<Biome>[] table = holdersById;
 		if (table == null) return null;
 
@@ -98,8 +107,9 @@ public final class RustBiomeRouter {
 		int cx = qx >> 2;
 		int cz = qz >> 2;
 
+		int currentGen = generation;
 		SlabCache c = slabTl.get();
-		if (!c.filled || c.chunkX != cx || c.chunkZ != cz || c.qY != qy) {
+		if (!c.filled || c.gen != currentGen || c.chunkX != cx || c.chunkZ != cz || c.qY != qy) {
 			long t0 = System.nanoTime();
 			int written = RustBridge.findBiomeRegionRust(
 					cx << 4,        // origin block-X
@@ -120,6 +130,7 @@ public final class RustBiomeRouter {
 			c.chunkX = cx;
 			c.chunkZ = cz;
 			c.qY = qy;
+			c.gen = currentGen;
 			c.filled = true;
 		}
 		int localX = qx & 3;
