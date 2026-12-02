@@ -53,6 +53,9 @@ jobs:
       - name: cargo test (parity fixtures)
         shell: bash
         run: cargo test --release --target x86_64-unknown-linux-gnu --manifest-path=rust/mod/Cargo.toml
+      - name: cargo test (debug profile, overflow and debug assertions on)
+        shell: bash
+        run: cargo test --target x86_64-unknown-linux-gnu --manifest-path=rust/mod/Cargo.toml
       - name: cargo build (x86_64-unknown-linux-gnu)
         shell: bash
         run: cargo build --release --target x86_64-unknown-linux-gnu --manifest-path=rust/mod/Cargo.toml
