@@ -39,7 +39,12 @@ if (hostOs.isWindows()) {
 		nativeOsDir = 'linux'
 	}
 } else if (hostOs.isMacOsX()) {
-	nativeTarget = 'aarch64-apple-darwin'
+	// Local builds bundle one architecture; CI lipo-merges both into a
+	// universal binary. Build the one this machine can actually load.
+	def hostArch = System.getProperty("os.arch", "").toLowerCase()
+	nativeTarget = (hostArch.contains("aarch64") || hostArch.contains("arm64"))
+		? 'aarch64-apple-darwin'
+		: 'x86_64-apple-darwin'
 	nativeLibName = 'librust_mod.dylib'
 	nativeOsDir = 'macos'
 } else {
@@ -199,8 +204,8 @@ tasks.test {
 // The build is host-aware: buildRustLib compiles the native for the current
 // OS and copyRustDll places it into a per-platform subfolder. The jar
 // always ships with at most one native per run (the host's), but CI
-// orchestrates three platform jobs + an assembly job so release jars
-// carry all three — see .github/workflows/build.yml.
+// orchestrates four native jobs + an assembly job so release jars
+// carry all four — see .github/workflows/build.yml.
 //
 // Local devs building on their own machine get a jar with just their
 // native; RustBridge.loadNativeLibrary falls back cleanly on platforms
@@ -210,7 +215,7 @@ tasks.test {
 // path is deterministic regardless of .cargo/config.toml defaults. The
 // jar can be built without the native by skipping buildRustLib+copyRustDll
 // (e.g. `./gradlew build -x buildRustLib -x copyRustDll`) — used by the
-// CI assembly job after downloading pre-built artifacts from the three
+// CI assembly job after downloading pre-built artifacts from the four
 // native-build jobs.
 // ---------------------------------------------------------------------------
 
@@ -242,10 +247,12 @@ processResources {
 // sourcesJar also reads main resources — declare the dependency so Gradle
 // doesn't complain about an implicit task ordering. sourcesJar is created
 // lazily by `java { withSourcesJar() }`, so wire it up in afterEvaluate.
+// The compiled natives staged in main resources are not sources.
 afterEvaluate {
 	def sourcesJar = tasks.findByName('sourcesJar')
 	if (sourcesJar != null) {
 		sourcesJar.dependsOn(tasks.named('copyRustDll'))
+		sourcesJar.exclude('assets/ferrite/natives/**')
 	}
 }
 
@@ -287,6 +294,10 @@ java {
 jar {
 	from("LICENSE") {
 		rename { "${it}_${project.base.archivesName.get()}"}
+	}
+	// Third-party notices (Alternate Current, MIT) have to travel with the binary.
+	from("LICENSES.md") {
+		rename { "LICENSES_${project.base.archivesName.get()}.md" }
 	}
 	manifest {
 		def gitHash = "unknown"
