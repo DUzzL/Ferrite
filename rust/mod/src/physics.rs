@@ -85,8 +85,11 @@ impl Aabb {
 // Snapshot view (borrowed, zero-copy over a Java ByteBuffer)
 // ============================================================================
 
-/// Borrowed view of the shared world snapshot. All slices must remain valid
-/// for the duration of the compute call. Y-major cell ordering:
+/// Borrowed view of the shared world snapshot. Sections stay as raw byte slices
+/// because PhysicsHandoff.java packs them without alignment padding. Java writes
+/// native byte order, so `from_ne_bytes` matches the wire layout without
+/// creating misaligned typed slices.
+/// Y-major cell ordering:
 ///   cells[(y * size_z + z) * size_x + x]
 pub struct WorldSnapshot<'a> {
     pub origin_x: i32,
@@ -96,25 +99,55 @@ pub struct WorldSnapshot<'a> {
     pub size_y: u32,
     pub size_z: u32,
     pub snapshot_tick_id: u32,
-    pub cells: &'a [u16],           // len = size_x * size_y * size_z
-    pub palette_offsets: &'a [u32], // len = palette_count
-    pub palette_counts: &'a [u8],   // len = palette_count; 0=empty, 255=complex
-    pub aabb_table: &'a [f32],      // len = 6 * total_aabb_count, cell-local [0,1]
+    pub cells: &'a [u8],           // len = 2 * size_x * size_y * size_z (u16, native order)
+    pub palette_offsets: &'a [u8], // len = 4 * palette_count (u32, native order)
+    pub palette_counts: &'a [u8],  // len = palette_count; 0=empty, 255=complex
+    pub aabb_table: &'a [u8],      // len = 4 * 6 * total_aabb_count (f32, native order), cell-local [0,1]
 }
 
 impl<'a> WorldSnapshot<'a> {
+    #[inline]
+    pub fn cell(&self, idx: usize) -> Option<u16> {
+        let off = idx.checked_mul(2)?;
+        let bytes: [u8; 2] = self.cells.get(off..off + 2)?.try_into().ok()?;
+        Some(u16::from_ne_bytes(bytes))
+    }
+
+    #[inline]
+    pub fn palette_offset(&self, pidx: usize) -> Option<u32> {
+        let off = pidx.checked_mul(4)?;
+        let bytes: [u8; 4] = self.palette_offsets.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_ne_bytes(bytes))
+    }
+
+    #[inline]
+    pub fn palette_count(&self, pidx: usize) -> Option<u8> {
+        self.palette_counts.get(pidx).copied()
+    }
+
+    #[inline]
+    pub fn aabb_component(&self, idx: usize) -> f32 {
+        let off = idx * 4;
+        f32::from_ne_bytes([
+            self.aabb_table[off],
+            self.aabb_table[off + 1],
+            self.aabb_table[off + 2],
+            self.aabb_table[off + 3],
+        ])
+    }
+
     /// Returns the palette entry covering world block (bx, by, bz), or None
     /// if the block lies outside the snapshot bounds (caller must fallback).
     #[inline]
-    fn palette_at(&self, bx: i32, by: i32, bz: i32) -> Option<u16> {
-        let lx = bx - self.origin_x;
-        let ly = by - self.origin_y;
-        let lz = bz - self.origin_z;
+    pub fn palette_at(&self, bx: i32, by: i32, bz: i32) -> Option<u16> {
+        let lx = bx.checked_sub(self.origin_x)?;
+        let ly = by.checked_sub(self.origin_y)?;
+        let lz = bz.checked_sub(self.origin_z)?;
         if lx < 0 || ly < 0 || lz < 0 { return None; }
         let (lx, ly, lz) = (lx as u32, ly as u32, lz as u32);
         if lx >= self.size_x || ly >= self.size_y || lz >= self.size_z { return None; }
-        let idx = (ly * self.size_z + lz) * self.size_x + lx;
-        Some(self.cells[idx as usize])
+        let idx = (ly as usize * self.size_z as usize + lz as usize) * self.size_x as usize + lx as usize;
+        self.cell(idx)
     }
 }
 
@@ -275,29 +308,41 @@ pub fn collect_colliders_from_snapshot(
                     Some(p) => p as usize,
                     None => return false, // outside snapshot → fallback
                 };
-                let count = snap.palette_counts[pidx];
+                let count = match snap.palette_count(pidx) {
+                    Some(c) => c,
+                    None => return false, // palette index out of range → fallback
+                };
                 if count == 0 { continue; }                 // air / empty
                 if count == PALETTE_COMPLEX { return false; } // neighbor-dep → fallback
 
-                let start = snap.palette_offsets[pidx] as usize;
-                let end = start + count as usize;
+                let start = match snap.palette_offset(pidx) {
+                    Some(o) => o as usize,
+                    None => return false,
+                };
+                let end = match start.checked_add(count as usize) {
+                    Some(e) => e,
+                    None => return false,
+                };
                 // Defensive bounds check: a malformed snapshot (palette
                 // offsets pointing past aabb_table) would otherwise read
                 // garbage or panic deep inside the loop.
-                let need = end.saturating_mul(6);
-                if need > snap.aabb_table.len() {
+                let need_bytes = match end.checked_mul(6).and_then(|n| n.checked_mul(4)) {
+                    Some(b) => b,
+                    None => return false,
+                };
+                if need_bytes > snap.aabb_table.len() {
                     return false; // fallback to vanilla
                 }
                 let (ox, oy, oz) = (bx as f64, by as f64, bz as f64);
                 for i in start..end {
                     let base = i * 6;
                     let aabb = Aabb {
-                        min_x: ox + snap.aabb_table[base    ] as f64,
-                        min_y: oy + snap.aabb_table[base + 1] as f64,
-                        min_z: oz + snap.aabb_table[base + 2] as f64,
-                        max_x: ox + snap.aabb_table[base + 3] as f64,
-                        max_y: oy + snap.aabb_table[base + 4] as f64,
-                        max_z: oz + snap.aabb_table[base + 5] as f64,
+                        min_x: ox + snap.aabb_component(base    ) as f64,
+                        min_y: oy + snap.aabb_component(base + 1) as f64,
+                        min_z: oz + snap.aabb_component(base + 2) as f64,
+                        max_x: ox + snap.aabb_component(base + 3) as f64,
+                        max_y: oy + snap.aabb_component(base + 4) as f64,
+                        max_z: oz + snap.aabb_component(base + 5) as f64,
                     };
                     out.push(aabb);
                 }
