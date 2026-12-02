@@ -95,14 +95,16 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_initAquifer<'local>(
         if total_cells == 0 {
             return 0;
         }
-        let byte_len = total_cells.checked_mul(std::mem::size_of::<i32>()).unwrap_or(0);
+        let Some(byte_len) = total_cells.checked_mul(std::mem::size_of::<i32>()) else {
+            return 0;
+        };
         let Ok(ptr) = env.get_direct_buffer_address(&surface_grid_buf) else {
             return 0;
         };
         let Ok(cap) = env.get_direct_buffer_capacity(&surface_grid_buf) else {
             return 0;
         };
-        if cap < byte_len {
+        if cap < byte_len || !(ptr as usize).is_multiple_of(std::mem::align_of::<i32>()) {
             return 0;
         }
         // Copy the grid into an owned Vec so the closure outlives the JNI

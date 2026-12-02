@@ -66,18 +66,16 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_registerNoiseParamete
             return FALSE;
         };
 
-        let amp_byte_len = amp_count * std::mem::size_of::<f64>();
+        let Some(amp_byte_len) = amp_count.checked_mul(std::mem::size_of::<f64>()) else {
+            return FALSE;
+        };
         let amplitudes: Vec<f64> = if amp_byte_len == 0 {
             Vec::new()
         } else {
             let Some(amp_bytes) = read_buffer(&env, &amplitudes_buf, amp_byte_len) else {
                 return FALSE;
             };
-            // Host byte order — both Rust and Java use little-endian on
-            // x86_64/aarch64. Same convention as `surface_jni::evaluateSurfaceRule`.
-            let f64_slice: &[f64] =
-                unsafe { slice::from_raw_parts(amp_bytes.as_ptr() as *const f64, amp_count) };
-            f64_slice.to_vec()
+            decode_f64s(amp_bytes)
         };
 
         let params = NoiseParameters::new(first_octave, amplitudes);
@@ -934,6 +932,19 @@ fn write_buffer<'a, 'local>(
 /// Resolve a direct ByteBuffer to a borrowed byte slice of the given
 /// length. Returns `None` on any JNI error or if the buffer's capacity
 /// is shorter than `len` — never panics.
+/// Decodes doubles written by Java in native byte order. Reads byte-wise,
+/// so the buffer does not have to be 8-byte aligned.
+fn decode_f64s(bytes: &[u8]) -> Vec<f64> {
+    bytes
+        .chunks_exact(std::mem::size_of::<f64>())
+        .map(|chunk| {
+            let mut raw = [0u8; 8];
+            raw.copy_from_slice(chunk);
+            f64::from_ne_bytes(raw)
+        })
+        .collect()
+}
+
 fn read_buffer<'a, 'local>(
     env: &JNIEnv<'local>,
     buf: &JByteBuffer<'local>,
@@ -945,4 +956,21 @@ fn read_buffer<'a, 'local>(
         return None;
     }
     Some(unsafe { slice::from_raw_parts(ptr, len) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_f64s_reads_native_order_from_an_unaligned_slice() {
+        let values = [1.0_f64, -0.5, 1.0e-7, f64::MAX];
+        let mut bytes = vec![0u8]; // one byte of padding makes the payload unaligned
+        for v in values {
+            bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        assert_eq!(decode_f64s(&bytes[1..]), values);
+        // A trailing partial value is ignored rather than read past the end.
+        assert_eq!(decode_f64s(&bytes[1..bytes.len() - 3]), values[..3]);
+    }
 }

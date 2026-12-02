@@ -317,7 +317,9 @@ public final class FerriteCommand {
 		CrammingDispatcher.ENABLED = true;
 		me.apika.apikaprobe.config.FerriteConfig.set(
 				me.apika.apikaprobe.config.FerriteConfig.KEY_CRAMMING, true, true);
-		String msg = "[cramming] Ferrite cramming enabled — batched Rust path active (vanilla maxEntityCramming damage applies)";
+		String msg = RustBridge.NATIVE_AVAILABLE
+				? "[cramming] Ferrite cramming enabled — batched Rust path active (vanilla maxEntityCramming damage applies)"
+				: "[cramming] Ferrite cramming enabled, but the native library is not loaded — vanilla cramming keeps running";
 		sendFeedback(ctx, msg, true);
 		ExampleMod.LOGGER.info(msg);
 		return Command.SINGLE_SUCCESS;

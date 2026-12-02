@@ -1840,7 +1840,7 @@ fn clamped_map(v: f64, from: f64, to: f64, from_value: f64, to_value: f64) -> f6
 mod tests {
     use super::*;
     use crate::climate::RTree;
-    use crate::xoroshiro::{XoroshiroPositionalRandomFactory, XoroshiroRandomSource};
+    use crate::xoroshiro::XoroshiroRandomSource;
     use std::collections::HashMap;
 
     fn empty_state() -> WorldgenState {
