@@ -610,6 +610,11 @@ public final class WorldgenStateBootstrap {
 		return identifiedRouterDfs;
 	}
 
+	/** Server stopped: release references to live DensityFunction objects of the old world. */
+	public static void clearWorldReferences() {
+		identifiedRouterDfs = Collections.emptyMap();
+	}
+
 	/** Hex-bytecode fingerprint of every registered Marker's inner
 	 *  subtree → registered ferrite name. Survives the
 	 *  {@code mapAll(this::wrap)} re-instantiation boundary because

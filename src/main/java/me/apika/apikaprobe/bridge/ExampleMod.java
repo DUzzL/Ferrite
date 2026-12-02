@@ -52,7 +52,6 @@ public class ExampleMod implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
-		LOGGER.info("Hello Fabric world!");
 		me.apika.apikaprobe.config.FerriteConfig.load();
 		// One-line hardware stamp so shared logs self-describe their host.
 		LOGGER.info("[hw] arch={} cores={} maxHeap={}MB jvm={} native={} monitors={}",
@@ -131,12 +130,20 @@ public class ExampleMod implements ModInitializer {
 			net.minecraft.world.level.ChunkPos pos = chunk.getPos();
 			ChunkPrewarmer.evict(pos.x(), pos.z());
 		});
-		// Parity capture mixins append per world load and would otherwise
-		// pin every RandomState / biome source graph across open/quit
-		// cycles in one JVM session.
+		// Clear per-world state on server stop so closed worlds are not
+		// pinned in memory or leaked across singleplayer world switches.
 		net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
 			me.apika.apikaprobe.worldgen.WorldgenParity.clearCaptures();
 			me.apika.apikaprobe.worldgen.BiomeParity.clearCaptures();
+			ChunkPrewarmer.onServerStopped();
+			me.apika.apikaprobe.worldgen.RustBiomeRouter.onServerStopped();
+			me.apika.apikaprobe.redstone.FerriteRedstoneController.clearHandlers();
+			PreChunkDispatcher.onServerStopped();
+			ChunkForcer.onServerStopped();
+			WorldgenStateBootstrap.clearWorldReferences();
+			me.apika.apikaprobe.monitor.FeatureTiming.reset();
+			me.apika.apikaprobe.entity.CrammingDispatcher.onServerStopped();
+			me.apika.apikaprobe.entity.PhysicsDispatcher.onServerStopped();
 		});
 		// Nav cache eviction lifecycle. Gate on the raw property, not
 		// WALK_CACHE_ENABLED, so the bridge class (~82 KB eager statics)
