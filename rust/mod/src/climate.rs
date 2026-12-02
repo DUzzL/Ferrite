@@ -55,8 +55,9 @@ pub const QUANTIZATION_FACTOR: f32 = 10_000.0;
 /// Vanilla `Climate.PARAMETER_COUNT` = 7 (6 climate axes + offset).
 pub const PARAMETER_COUNT: usize = 7;
 
-/// Vanilla `Climate.RTree.CHILDREN_PER_NODE` = 6.
-const CHILDREN_PER_NODE: usize = 6;
+/// Fan-out of the R-tree. On 26.3 it is a parameter of
+/// `Climate.RTree.create`, and `Climate.ParameterList` passes 19.
+const CHILDREN_PER_NODE: usize = 19;
 
 /// Vanilla `quantizeCoord(float) = (long)(coord * 10000F)`.
 #[inline]
@@ -333,7 +334,7 @@ impl<T: Clone> RTree<T> {
             .into_iter()
             .map(|(p, v)| Node::Leaf { parameter_space: p.parameter_space(), value: v })
             .collect();
-        let root = build(leaves);
+        let root = build(leaves, CHILDREN_PER_NODE);
         Self { root }
     }
 
@@ -356,15 +357,19 @@ impl<T: Clone> RTree<T> {
 // R-tree build — bottom-up bucketing, mirrors vanilla's algorithm
 // ============================================================================
 
-/// Vanilla `Climate.RTree.build(dimensions, children)` — recursively
-/// group nodes into a tree of fanout 6, sorting on the SAH-best
-/// dimension at each level.
-fn build<T: Clone>(mut children: Vec<Node<T>>) -> Node<T> {
+/// Vanilla `Climate.RTree.build(dimensions, children, childrenPerNode)` —
+/// recursively group nodes into a tree, bucketing on the dimension with
+/// the lowest summed bucket cost at each level.
+///
+/// The tree shape does not change which distance the search finds, but it
+/// decides which of several equally near leaves is returned, so the shape
+/// has to match vanilla's.
+fn build<T: Clone>(mut children: Vec<Node<T>>, children_per_node: usize) -> Node<T> {
     assert!(!children.is_empty(), "Need at least one child to build a node");
     if children.len() == 1 {
         return children.into_iter().next().unwrap();
     }
-    if children.len() <= CHILDREN_PER_NODE {
+    if children.len() <= children_per_node {
         // Vanilla sorts by sum-of-|center| across all dimensions.
         children.sort_by_key(|node| {
             let mut total: i64 = 0;
@@ -378,84 +383,102 @@ fn build<T: Clone>(mut children: Vec<Node<T>>) -> Node<T> {
         return Node::SubTree { parameter_space, children };
     }
 
-    // Pick the dimension with the lowest summed-bucket-cost. Each
-    // iteration sorts by that dimension and computes bucket bounds
-    // without taking ownership; the winning dimension's bucketization
-    // is reproduced at the end via the absolute-sort + bucketize_take
-    // pass (this matches vanilla, which also sorts twice).
+    // Vanilla sorts the child list by each dimension in turn (signed
+    // centers), cuts it into buckets and keeps the bucket list of the
+    // cheapest dimension. Every sort is stable and starts from the order
+    // the previous one left behind, which settles ties, so the same
+    // sequence of sorts runs here on a permutation and the winning
+    // permutation is kept instead of being recomputed.
+    let mut order: Vec<usize> = (0..children.len()).collect();
     let mut min_cost = i64::MAX;
     let mut min_dimension = 0_usize;
+    let mut min_order: Option<Vec<usize>> = None;
     for d in 0..PARAMETER_COUNT {
-        sort_by_dimension(&mut children, d, false);
-        let costs = bucketize_for_cost(&children);
-        let total_cost: i64 = costs.iter().map(cost).sum();
+        order.sort_by(|&a, &b| compare_by_dimension(&children[a], &children[b], d, false));
+        let total_cost = bucket_cost(&children, &order, children_per_node);
         if min_cost > total_cost {
             min_cost = total_cost;
             min_dimension = d;
+            min_order = Some(order.clone());
         }
     }
-    // Final pass: re-sort by the winning dimension (absolute), then
-    // recursively build each bucket — same shape vanilla produces.
-    sort_by_dimension(&mut children, min_dimension, true);
-    let buckets = bucketize_take(&mut children);
-    let built_children: Vec<Node<T>> = buckets.into_iter().map(build).collect();
+    let min_order = min_order.unwrap_or(order);
+
+    let expected = expected_bucket_size(children.len(), children_per_node);
+    let mut slots: Vec<Option<Node<T>>> = children.into_iter().map(Some).collect();
+    let mut buckets: Vec<Node<T>> = Vec::new();
+    let mut current: Vec<Node<T>> = Vec::with_capacity(expected);
+    for index in min_order {
+        if let Some(child) = slots[index].take() {
+            current.push(child);
+        }
+        if current.len() >= expected {
+            buckets.push(bucket_node(std::mem::take(&mut current)));
+        }
+    }
+    if !current.is_empty() {
+        buckets.push(bucket_node(current));
+    }
+
+    // The buckets themselves, not the children, are then put in order of
+    // the absolute center of their merged space before each one is built.
+    buckets.sort_by(|a, b| compare_by_dimension(a, b, min_dimension, true));
+    let built_children: Vec<Node<T>> = buckets
+        .into_iter()
+        .map(|bucket| match bucket {
+            Node::SubTree { children, .. } => build(children, children_per_node),
+            leaf => leaf,
+        })
+        .collect();
     let parameter_space = build_parameter_space(&built_children);
     Node::SubTree { parameter_space, children: built_children }
 }
 
-/// Vanilla `bucketize` — split into `expectedChildrenCount`-sized
-/// chunks where the count is `6 ^ floor(log_6(n - 0.01))`.
-fn bucketize_take<T: Clone>(nodes: &mut Vec<Node<T>>) -> Vec<Vec<Node<T>>> {
-    let n = nodes.len();
-    let expected = expected_bucket_size(n);
-    let mut buckets: Vec<Vec<Node<T>>> = Vec::new();
-    let mut current: Vec<Node<T>> = Vec::with_capacity(expected);
-    for child in std::mem::take(nodes) {
-        current.push(child);
-        if current.len() >= expected {
-            buckets.push(std::mem::take(&mut current));
-            current = Vec::with_capacity(expected);
-        }
-    }
-    if !current.is_empty() {
-        buckets.push(current);
-    }
-    buckets
+fn bucket_node<T: Clone>(children: Vec<Node<T>>) -> Node<T> {
+    let parameter_space = build_parameter_space(&children);
+    Node::SubTree { parameter_space, children }
 }
 
-/// Cheaper variant for the cost-evaluation pass: returns each bucket's
-/// merged parameter space without taking ownership of the nodes.
-fn bucketize_for_cost<T: Clone>(nodes: &[Node<T>]) -> Vec<[Parameter; PARAMETER_COUNT]> {
-    let n = nodes.len();
-    let expected = expected_bucket_size(n);
-    let mut buckets: Vec<[Parameter; PARAMETER_COUNT]> = Vec::new();
+/// Summed cost of the buckets vanilla `bucketize` would cut from
+/// `nodes` visited in `order`, without moving the nodes.
+fn bucket_cost<T: Clone>(nodes: &[Node<T>], order: &[usize], children_per_node: usize) -> i64 {
+    let expected = expected_bucket_size(nodes.len(), children_per_node);
+    let mut total = 0_i64;
     let mut current_count = 0;
     let mut current_space: Option<[Parameter; PARAMETER_COUNT]> = None;
-    for child in nodes {
-        let space = child.parameter_space();
+    for &index in order {
+        let space = nodes[index].parameter_space();
         current_space = Some(match current_space {
             None => *space,
             Some(prev) => merge_spaces(&prev, space),
         });
         current_count += 1;
         if current_count >= expected {
-            buckets.push(current_space.unwrap());
-            current_space = None;
+            if let Some(space) = current_space.take() {
+                total = total.wrapping_add(cost(&space));
+            }
             current_count = 0;
         }
     }
     if let Some(space) = current_space {
-        buckets.push(space);
+        total = total.wrapping_add(cost(&space));
     }
-    buckets
+    total
 }
 
+/// Vanilla `bucketize` bucket size:
+/// `(int) Math.pow(c, Math.floor(Math.log(n - 0.01) / Math.log(c)))`,
+/// the largest power of the fan-out `c` below `n`.
 #[inline]
-fn expected_bucket_size(n: usize) -> usize {
-    // Vanilla: (int)Math.pow(6.0, Math.floor(Math.log(n - 0.01) / Math.log(6.0)))
-    let v = ((n as f64) - 0.01).ln() / (6.0_f64).ln();
-    let floor = v.floor();
-    (6.0_f64.powf(floor)) as usize
+fn expected_bucket_size(n: usize, children_per_node: usize) -> usize {
+    let v = ((n as f64) - 0.01).ln() / (children_per_node as f64).ln();
+    let exponent = v.floor();
+    if exponent < 0.0 {
+        return 0;
+    }
+    // Integer power: the result must not depend on how the platform's
+    // pow() rounds.
+    children_per_node.saturating_pow(exponent as u32)
 }
 
 #[inline]
@@ -479,26 +502,25 @@ fn cost(space: &[Parameter; PARAMETER_COUNT]) -> i64 {
     sum
 }
 
-/// Vanilla `RTree.sort(children, dimensions, dimension, absolute)` —
-/// composite comparator: sort by `dimension`'s center, breaking ties
-/// with `(dimension+1) % 7`, etc.
-fn sort_by_dimension<T: Clone>(
-    children: &mut [Node<T>],
+/// Comparator of vanilla `RTree.sort(children, dimensions, dimension,
+/// absolute)`: compare by `dimension`'s center, breaking ties with
+/// `(dimension+1) % 7`, etc.
+fn compare_by_dimension<T: Clone>(
+    a: &Node<T>,
+    b: &Node<T>,
     dimension: usize,
     absolute: bool,
-) {
-    children.sort_by(|a, b| {
-        for offset in 0..PARAMETER_COUNT {
-            let dim = (dimension + offset) % PARAMETER_COUNT;
-            let ka = key_for(a, dim, absolute);
-            let kb = key_for(b, dim, absolute);
-            match ka.cmp(&kb) {
-                Ordering::Equal => continue,
-                ord => return ord,
-            }
+) -> Ordering {
+    for offset in 0..PARAMETER_COUNT {
+        let dim = (dimension + offset) % PARAMETER_COUNT;
+        let ka = key_for(a, dim, absolute);
+        let kb = key_for(b, dim, absolute);
+        match ka.cmp(&kb) {
+            Ordering::Equal => continue,
+            ord => return ord,
         }
-        Ordering::Equal
-    });
+    }
+    Ordering::Equal
 }
 
 #[inline]
@@ -677,13 +699,176 @@ mod tests {
     #[test]
     fn expected_bucket_size_known_points() {
         // n=7  → 6^floor(log6(6.99))  = 6^1 = 6
-        assert_eq!(expected_bucket_size(7), 6);
+        assert_eq!(expected_bucket_size(7, 6), 6);
         // n=36 → 6^floor(log6(35.99)) = 6^1 = 6  (log6(35.99) ≈ 1.999)
         // Wait: log6(35.99) is just under 2, so floor = 1, 6^1 = 6.
-        assert_eq!(expected_bucket_size(36), 6);
+        assert_eq!(expected_bucket_size(36, 6), 6);
         // n=37 → log6(36.99) ≈ 2.0001, floor = 2, 6^2 = 36
-        assert_eq!(expected_bucket_size(37), 36);
+        assert_eq!(expected_bucket_size(37, 6), 36);
         // n=2  → log6(1.99) ≈ 0.385, floor = 0, 6^0 = 1
-        assert_eq!(expected_bucket_size(2), 1);
+        assert_eq!(expected_bucket_size(2, 6), 1);
+
+        // The same formula with the 26.3 fan-out of 19.
+        assert_eq!(expected_bucket_size(20, 19), 19);
+        assert_eq!(expected_bucket_size(361, 19), 19);
+        assert_eq!(expected_bucket_size(362, 19), 361);
+        assert_eq!(expected_bucket_size(6859, 19), 361);
+        assert_eq!(expected_bucket_size(6860, 19), 6859);
+        assert_eq!(expected_bucket_size(7600, 19), 6859);
+    }
+
+    // ------------------------------------------------------------------
+    // Tree shape against vanilla 26.3
+    //
+    // The expected values below were produced by building
+    // Climate.ParameterList in the unmodified 26.3 server jar from the same
+    // generated entries and printing the resulting tree in the format of
+    // `dump` (and, for the probes, the results of findValueBruteForce).
+    // ------------------------------------------------------------------
+
+    /// Generator shared with the reference run (64-bit LCG, top 31 bits).
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> i64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) as i64
+        }
+        fn parameter(&mut self) -> Parameter {
+            let a = self.next() % 40001 - 20000;
+            let w = if self.next() % 4 == 0 { 0 } else { self.next() % 6000 };
+            Parameter::new(a, a + w)
+        }
+    }
+
+    /// `n` entries with value = index. About every tenth entry repeats the
+    /// previous point, so the sorts have real ties to settle.
+    fn generated_entries(seed: u64, n: usize) -> Vec<(ParameterPoint, u32)> {
+        let mut rng = Lcg(seed);
+        let mut out: Vec<(ParameterPoint, u32)> = Vec::with_capacity(n);
+        for i in 0..n {
+            let repeat = !out.is_empty() && rng.next() % 10 == 0;
+            let point = if repeat {
+                out[i - 1].0
+            } else {
+                let t = rng.parameter();
+                let h = rng.parameter();
+                let c = rng.parameter();
+                let e = rng.parameter();
+                let d = rng.parameter();
+                let w = rng.parameter();
+                ParameterPoint::new(t, h, c, e, d, w, rng.next() % 3000)
+            };
+            out.push((point, i as u32));
+        }
+        out
+    }
+
+    fn dump(node: &Node<u32>, out: &mut String) {
+        match node {
+            Node::Leaf { value, .. } => {
+                out.push_str(&value.to_string());
+                out.push(' ');
+            }
+            Node::SubTree { children, .. } => {
+                out.push_str("( ");
+                for child in children {
+                    dump(child, out);
+                }
+                out.push_str(") ");
+            }
+        }
+    }
+
+    fn fnv1a(text: &str) -> u64 {
+        let mut h = 0xcbf29ce484222325_u64;
+        for b in text.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+
+    fn tree_dump(n: usize) -> String {
+        let tree = RTree::new(generated_entries(1000 + n as u64, n));
+        let mut out = String::new();
+        dump(&tree.root, &mut out);
+        out.trim_end().to_string()
+    }
+
+    #[test]
+    fn tree_shape_matches_vanilla_small() {
+        assert_eq!(tree_dump(2), "( 1 0 )");
+        assert_eq!(tree_dump(19), "( 8 15 13 14 0 6 18 4 3 11 16 17 2 12 10 5 7 9 1 )");
+        assert_eq!(
+            tree_dump(20),
+            "( ( 7 8 12 15 3 0 13 14 2 18 11 6 10 1 4 16 5 19 17 ) 9 )"
+        );
+        assert_eq!(
+            tree_dump(45),
+            "( ( 9 20 7 8 3 33 26 41 42 11 0 43 44 22 12 13 32 25 14 ) \
+             ( 38 40 34 1 37 4 21 15 35 36 30 31 17 5 39 24 2 27 28 ) \
+             ( 23 10 18 19 16 6 29 ) )"
+        );
+    }
+
+    #[test]
+    fn tree_shape_matches_vanilla_large() {
+        // (entry count, FNV-1a of the dump, dump length)
+        let expected: [(usize, u64, usize); 5] = [
+            (361, 0x9934f1ec876c35e6, 1413),
+            (362, 0x35bacfd33ccb4967, 1421),
+            (400, 0x32df74d32819c21f, 1585),
+            (2000, 0xe657c55122777eb4, 9341),
+            (7600, 0xadd9744afc2be10f, 38585),
+        ];
+        for (n, hash, len) in expected {
+            let text = tree_dump(n);
+            assert_eq!(text.len(), len, "dump length for n={n}");
+            assert_eq!(fnv1a(&text), hash, "tree shape for n={n}");
+        }
+    }
+
+    #[test]
+    fn search_finds_the_minimum_fitness_vanilla_finds() {
+        // (entry count, FNV-1a of vanilla's brute-force results for 2000 probes)
+        let expected: [(usize, u64); 6] = [
+            (20, 0x9649b57f72a2f405),
+            (45, 0xc49e9275022850ea),
+            (362, 0x741edf4abd92a2c7),
+            (400, 0x81520511269e84e0),
+            (2000, 0xeee3c09537203637),
+            (7600, 0x0ef0ee06fa30a806),
+        ];
+        for (n, hash) in expected {
+            let entries = generated_entries(1000 + n as u64, n);
+            let tree = RTree::new(entries.clone());
+            let mut rng = Lcg(77 + n as u64);
+            let mut brute = String::new();
+            for _ in 0..2000 {
+                let mut t = [0_i64; 6];
+                for v in t.iter_mut() {
+                    *v = rng.next() % 52001 - 26000;
+                }
+                let target = TargetPoint::new(t[0], t[1], t[2], t[3], t[4], t[5]);
+
+                // First entry with the smallest fitness, as findValueBruteForce.
+                let mut best = 0_usize;
+                let mut best_fitness = i64::MAX;
+                for (k, (point, _)) in entries.iter().enumerate() {
+                    let fitness = point.fitness(target);
+                    if fitness < best_fitness {
+                        best_fitness = fitness;
+                        best = k;
+                    }
+                }
+                brute.push_str(&best.to_string());
+                brute.push(' ');
+
+                // The tree may return another entry only if it is equally near.
+                let found = *tree.find_value(target) as usize;
+                assert_eq!(entries[found].0.fitness(target), best_fitness, "n={n} target={t:?}");
+            }
+            assert_eq!(fnv1a(brute.trim_end()), hash, "brute-force results for n={n}");
+        }
     }
 }
