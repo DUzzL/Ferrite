@@ -112,6 +112,24 @@ public final class CrammingHandoff {
 		REQUEST_BUF.flip();
 	}
 
+	/** No entity has this id; ids count up from 1. */
+	private static final int PENDING = -1;
+
+	/**
+	 * Marks the result buffer as not yet written. The kernel echoes every
+	 * request's entity id into its result before it does anything else and
+	 * zeroes all results if it fails part way, so after the call slot 0
+	 * holds the first mob's id exactly when the batch ran to the end.
+	 */
+	public static void markResultsPending() {
+		RESULT_BUF.putInt(0, PENDING);
+	}
+
+	/** True if the kernel completed the batch whose first mob has this id. */
+	public static boolean resultsComplete(int firstEntityId) {
+		return RESULT_BUF.getInt(0) == firstEntityId;
+	}
+
 	/**
 	 * Reads `count` result entries from RESULT_BUF into parallel caller
 	 * arrays. Zero per-call allocation. Array indices align with the

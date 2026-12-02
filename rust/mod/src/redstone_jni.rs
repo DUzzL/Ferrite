@@ -3,7 +3,8 @@
 //! Java serializes the connected wire network (typically ≤64 nodes per
 //! gate tick) into a direct ByteBuffer of RedstoneNode structs. Rust
 //! runs the relaxation and writes deltas (RedstoneResult) to the output
-//! buffer; return value is the count of delta entries Java should apply.
+//! buffer; return value is the count of delta entries Java should apply,
+//! or -1 when nothing was computed and Java has to run its own path.
 //!
 //! Single-threaded compute — a typical network is small enough that
 //! Rayon's pool setup overhead would dominate the BFS work itself.
@@ -18,6 +19,10 @@ use rosttasse::JNIEnv;
 
 use crate::redstone::{compute_wire_power, RedstoneNode, RedstoneResult};
 
+/// Returned instead of a delta count when the batch could not be computed
+/// (bad buffers or a caught panic). Zero would tell Java "no wire changed".
+const FAILED: jint = -1;
+
 #[no_mangle]
 pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_computeRedstoneBfs<'local>(
     env: JNIEnv<'local>,
@@ -26,32 +31,31 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_computeRedstoneBfs<'l
     results_buf: JByteBuffer<'local>,
     node_count: jint,
 ) -> jint {
-    crate::jni_guard::guard(0, || {
+    crate::jni_guard::guard(FAILED, || {
         let count = node_count.max(0) as usize;
         if count == 0 {
             return 0;
         }
 
         // Buffer resolution must never panic across the JNI boundary; any
-        // failure here returns 0 deltas so Java applies nothing this tick.
+        // failure here reports FAILED so Java computes the network itself.
         let Some(req_ptr) = env.get_direct_buffer_address(&requests_buf).ok() else {
-            return 0;
+            return FAILED;
         };
         let Some(req_cap) = env.get_direct_buffer_capacity(&requests_buf).ok() else {
-            return 0;
+            return FAILED;
         };
         let Some(res_ptr) = env.get_direct_buffer_address(&results_buf).ok() else {
-            return 0;
+            return FAILED;
         };
         let Some(res_cap) = env.get_direct_buffer_capacity(&results_buf).ok() else {
-            return 0;
+            return FAILED;
         };
 
         let request_bytes = count * std::mem::size_of::<RedstoneNode>();
         let result_bytes = count * std::mem::size_of::<RedstoneResult>();
         if req_cap < request_bytes || res_cap < result_bytes {
-            // Bounds failure — return 0 so Java applies no deltas.
-            return 0;
+            return FAILED;
         }
 
         let requests: &[RedstoneNode] =
