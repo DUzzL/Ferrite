@@ -20,26 +20,40 @@ fn fill_doubles(slice: &mut [f64], seed: f64) {
 // C ABI, reached via FFM downcall handles
 
 #[no_mangle]
-pub extern "C" fn ffm_noop() {}
+pub extern "C" fn ffm_noop() {
+    crate::jni_guard::guard((), || {});
+}
 
 /// # Safety
 /// `ptr` must point to `len` readable i32s.
 #[no_mangle]
 pub unsafe extern "C" fn ffm_sum(ptr: *const i32, len: usize) -> i64 {
-    sum_ints(std::slice::from_raw_parts(ptr, len))
+    crate::jni_guard::guard(0, || {
+        if len == 0 || ptr.is_null() {
+            return 0;
+        }
+        sum_ints(unsafe { std::slice::from_raw_parts(ptr, len) })
+    })
 }
 
 /// # Safety
 /// `ptr` must point to `len` writable f64s.
 #[no_mangle]
 pub unsafe extern "C" fn ffm_fill(ptr: *mut f64, len: usize, seed: f64) {
-    fill_doubles(std::slice::from_raw_parts_mut(ptr, len), seed);
+    crate::jni_guard::guard((), || {
+        if len == 0 || ptr.is_null() {
+            return;
+        }
+        fill_doubles(unsafe { std::slice::from_raw_parts_mut(ptr, len) }, seed);
+    });
 }
 
 // JNI, same ops
 
 #[no_mangle]
-pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_ffmBenchNoop(_env: JNIEnv, _class: JClass) {}
+pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_ffmBenchNoop(_env: JNIEnv, _class: JClass) {
+    crate::jni_guard::guard((), || {});
+}
 
 #[no_mangle]
 pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_ffmBenchSum<'local>(
@@ -47,11 +61,19 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_ffmBenchSum<'local>(
     _class: JClass<'local>,
     arr: JPrimitiveArray<'local, jint>,
 ) -> jlong {
-    let elems = unsafe { env.get_array_elements_critical(&arr, ReleaseMode::NoCopyBack) }
-        .expect("ffmBenchSum: critical access");
-    let slice: &[i32] =
-        unsafe { std::slice::from_raw_parts(elems.as_ptr() as *const i32, elems.len()) };
-    sum_ints(slice)
+    crate::jni_guard::guard(0, || {
+        let Ok(elems) = (unsafe { env.get_array_elements_critical(&arr, ReleaseMode::NoCopyBack) })
+        else {
+            return 0;
+        };
+        let len = elems.len();
+        if len == 0 || elems.as_ptr().is_null() {
+            return 0;
+        }
+        let slice: &[i32] =
+            unsafe { std::slice::from_raw_parts(elems.as_ptr() as *const i32, len) };
+        sum_ints(slice)
+    })
 }
 
 #[no_mangle]
@@ -61,9 +83,15 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_ffmBenchFill<'local>(
     arr: JPrimitiveArray<'local, jdouble>,
     seed: f64,
 ) {
-    let len = env.get_array_length(&arr).expect("ffmBenchFill: len") as usize;
-    let mut buf = vec![0f64; len];
-    fill_doubles(&mut buf, seed);
-    env.set_double_array_region(&arr, 0, &buf)
-        .expect("ffmBenchFill: region write");
+    crate::jni_guard::guard((), || {
+        let Ok(raw_len) = env.get_array_length(&arr) else {
+            return;
+        };
+        if raw_len <= 0 {
+            return;
+        }
+        let mut buf = vec![0f64; raw_len as usize];
+        fill_doubles(&mut buf, seed);
+        let _ = env.set_double_array_region(&arr, 0, &buf);
+    });
 }
