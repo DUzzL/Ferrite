@@ -1,6 +1,6 @@
 //! JNI entry points for the seed-driven worldgen-state lifecycle.
 //!
-//! Three calls, one-shot at world load:
+//! Three calls at every world load:
 //!
 //! 1. `Java_..._initWorldgenState(seed)` — start a fresh build, derive
 //!    the root positional factory from the seed.
@@ -255,6 +255,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_findBiomeAtBlockRust<
 ) -> jint {
     guard(-1, || {
         let Some(state) = worldgen_state() else { return -1; };
+        let state = state.as_ref();
         // Snap to quart-aligned block coords (vanilla `Climate.Sampler` does
         // QuartPos.fromBlock(b) >> 2 then back to block via << 2).
         let qx = (block_x >> 2) << 2;
@@ -368,6 +369,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_sampleDensityFunction
         let Some(state) = worldgen_state() else {
             return f64::NAN;
         };
+        let state = state.as_ref();
         state.sample_density(name, x, y, z).unwrap_or(f64::NAN)
     })
 }
@@ -405,6 +407,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_dumpDensityFunction<'
         let Some(state) = worldgen_state() else {
             return std::ptr::null_mut();
         };
+        let state = state.as_ref();
         let Some(df) = state.density_functions.get(name) else {
             return std::ptr::null_mut();
         };
@@ -441,6 +444,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_sampleWorldgenNoise<'
         let Some(state) = worldgen_state() else {
             return f64::NAN;
         };
+        let state = state.as_ref();
         state.sample_noise(name, x, y, z).unwrap_or(f64::NAN)
     })
 }
@@ -472,6 +476,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_findBiomeRegionRust<'
 ) -> jint {
     guard(-1, || {
         let Some(state) = worldgen_state() else { return -1; };
+        let state = state.as_ref();
         if side_x <= 0 || side_z <= 0 || step_blocks <= 0 { return -1; }
         let side_x = side_x as usize;
         let side_z = side_z as usize;
@@ -533,6 +538,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_findBiomeRegion3DRust
 ) -> jint {
     guard(-1, || {
         let Some(state) = worldgen_state() else { return -1; };
+        let state = state.as_ref();
         if side_x <= 0 || side_y <= 0 || side_z <= 0 || step_blocks <= 0 { return -1; }
         let side_x = side_x as usize;
         let side_y = side_y as usize;
@@ -607,6 +613,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_sampleDensityRegion3D
     guard(-1, || {
         if side_x <= 0 || side_y <= 0 || side_z <= 0 || step_blocks <= 0 { return -1; }
         let Some(state) = worldgen_state() else { return -1; };
+        let state = state.as_ref();
         let name_len_usize = name_len.max(0) as usize;
         let Some(name_bytes) = read_buffer(&env, &name_buf, name_len_usize) else {
             return -1;
@@ -682,6 +689,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_sampleDensitySlicesRu
             return -1;
         }
         let Some(state) = worldgen_state() else { return -1; };
+        let state = state.as_ref();
         let name_len_usize = name_len.max(0) as usize;
         let Some(name_bytes) = read_buffer(&env, &name_buf, name_len_usize) else {
             return -1;
@@ -780,6 +788,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_populateNoiseBufferRu
         const BLOCK_BYTES: usize = BLOCK_TOTAL * 8;
 
         let Some(state) = worldgen_state() else { return -1; };
+        let state = state.as_ref();
         let name_len_usize = name_len.max(0) as usize;
         let Some(name_bytes) = read_buffer(&env, &name_buf, name_len_usize) else { return -1; };
         let Ok(name) = std::str::from_utf8(name_bytes) else { return -1; };
