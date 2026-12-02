@@ -97,6 +97,7 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
     let mut negate_next: bool = false;
 
     while ip < bc.len() {
+        let op_ip = ip;
         let op = bc[ip];
         ip += 1;
         match op {
@@ -106,25 +107,32 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 // Sequence's SEQUENCE_NEXT sees no value and falls through.
             }
             OP_BLOCK => {
-                let id = read_u32_le(bc, ip);
+                let id = read_u32_le(bc, ip)?;
                 ip += 4;
                 value = Some(id);
             }
             OP_IF_ELSE => {
-                let then_off = read_u32_le(bc, ip) as usize;
+                let then_off = read_u32_le(bc, ip)? as usize;
                 ip += 4;
-                let else_off = read_u32_le(bc, ip) as usize;
-                ip = if cond { then_off } else { else_off };
+                let else_off = read_u32_le(bc, ip)? as usize;
+                let target = if cond { then_off } else { else_off };
+                if target <= op_ip || target > bc.len() {
+                    return None;
+                }
+                ip = target;
             }
             OP_SEQUENCE_NEXT => {
-                let end_off = read_u32_le(bc, ip) as usize;
+                let end_off = read_u32_le(bc, ip)? as usize;
                 ip += 4;
                 if value.is_some() {
+                    if end_off <= op_ip || end_off > bc.len() {
+                        return None;
+                    }
                     ip = end_off;
                 }
             }
             OP_NOT => {
-                negate_next = true;
+                negate_next = !negate_next;
             }
 
             // ---- Conditions ------------------------------------------
@@ -145,7 +153,7 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 if negate_next { cond = !cond; negate_next = false; }
             }
             OP_BIOME => {
-                let idx = read_u16_le(bc, ip) as usize;
+                let idx = read_u16_le(bc, ip)? as usize;
                 ip += 2;
                 // JNI fast path: Java pre-computes per-set hit bits.
                 // Library path: binary-search the inlined u16 set.
@@ -158,22 +166,22 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 if negate_next { cond = !cond; negate_next = false; }
             }
             OP_NOISE_THRESH => {
-                let ch = read_u16_le(bc, ip) as usize;
+                let ch = read_u16_le(bc, ip)? as usize;
                 ip += 2;
-                let min_t = read_f64_le(bc, ip);
+                let min_t = read_f64_le(bc, ip)?;
                 ip += 8;
-                let max_t = read_f64_le(bc, ip);
+                let max_t = read_f64_le(bc, ip)?;
                 ip += 8;
                 let v = ctx.noise_values.get(ch).copied().unwrap_or(0.0);
                 cond = v >= min_t && v <= max_t;
                 if negate_next { cond = !cond; negate_next = false; }
             }
             OP_ABOVE_Y => {
-                let anchor_y = read_i32_le(bc, ip);
+                let anchor_y = read_i32_le(bc, ip)?;
                 ip += 4;
-                let surface_depth_mul = read_i32_le(bc, ip);
+                let surface_depth_mul = read_i32_le(bc, ip)?;
                 ip += 4;
-                let add_stone_depth = bc[ip] != 0;
+                let add_stone_depth = read_u8(bc, ip)? != 0;
                 ip += 1;
                 let lhs = ctx.block_y + if add_stone_depth { ctx.stone_depth_above } else { 0 };
                 let rhs = anchor_y + ctx.run_depth * surface_depth_mul;
@@ -181,16 +189,16 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 if negate_next { cond = !cond; negate_next = false; }
             }
             OP_STONE_DEPTH => {
-                let offset = read_i32_le(bc, ip);
+                let offset = read_i32_le(bc, ip)?;
                 ip += 4;
-                let add_surface_depth = bc[ip] != 0;
+                let add_surface_depth = read_u8(bc, ip)? != 0;
                 ip += 1;
-                let secondary_depth_range = read_i32_le(bc, ip);
+                let secondary_depth_range = read_i32_le(bc, ip)?;
                 ip += 4;
                 // CaveSurface enum: CEILING(0), FLOOR(1) per Mojang's
                 // unobfuscated 1.21.11 source. Vanilla routes
                 // CEILING → stoneDepthBelow, FLOOR → stoneDepthAbove.
-                let surface_type = bc[ip];
+                let surface_type = read_u8(bc, ip)?;
                 ip += 1;
                 let depth = if surface_type == 0 { ctx.stone_depth_below } else { ctx.stone_depth_above };
                 let add_surface = if add_surface_depth { ctx.run_depth } else { 0 };
@@ -209,11 +217,11 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 //       || blockY + (addStoneDepth ? stoneDepthAbove : 0)
                 //          >= waterHeight + offset
                 //             + surfaceDepth * surfaceDepthMultiplier;
-                let offset = read_i32_le(bc, ip);
+                let offset = read_i32_le(bc, ip)?;
                 ip += 4;
-                let surface_depth_mul = read_i32_le(bc, ip);
+                let surface_depth_mul = read_i32_le(bc, ip)?;
                 ip += 4;
-                let add_stone_depth = bc[ip] != 0;
+                let add_stone_depth = read_u8(bc, ip)? != 0;
                 ip += 1;
                 let water_height = ctx.fluid_height;
                 cond = if water_height == i32::MIN {
@@ -234,11 +242,11 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 // real per-block PRNG roll matching vanilla bit-exact.
                 // Falls back to midpoint approximation only when seeds
                 // are absent (legacy callers, synthetic tests).
-                let name_idx = read_u16_le(bc, ip) as usize;
+                let name_idx = read_u16_le(bc, ip)? as usize;
                 ip += 2;
-                let true_at_and_below = read_i32_le(bc, ip);
+                let true_at_and_below = read_i32_le(bc, ip)?;
                 ip += 4;
-                let false_at_and_above = read_i32_le(bc, ip);
+                let false_at_and_above = read_i32_le(bc, ip)?;
                 ip += 4;
                 let y = ctx.block_y;
                 cond = if y <= true_at_and_below {
@@ -248,9 +256,7 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
                 } else if let Some(seeds) = tree.random_factory_seeds {
                     // Each factory takes 2 i64 entries (seed_lo, seed_hi).
                     let base = name_idx * 2;
-                    if base + 1 < seeds.len() {
-                        let seed_lo = seeds[base];
-                        let seed_hi = seeds[base + 1];
+                    if let (Some(&seed_lo), Some(&seed_hi)) = (seeds.get(base), seeds.get(base + 1)) {
                         // Vanilla's WaterCondition / VerticalGradient compute:
                         //   probability = Mth.map(y, trueAtAndBelow,
                         //                         falseAtAndAbove, 1.0, 0.0)
@@ -288,30 +294,34 @@ pub fn evaluate(tree: &CompiledTree, ctx: &ColumnContext) -> Option<u32> {
 // ---- Little-endian readers (mirror Java SurfaceRuleEvaluator) -------
 
 #[inline]
-fn read_u16_le(b: &[u8], off: usize) -> u16 {
-    (b[off] as u16) | ((b[off + 1] as u16) << 8)
+fn read_u8(b: &[u8], off: usize) -> Option<u8> {
+    b.get(off).copied()
 }
 
 #[inline]
-fn read_u32_le(b: &[u8], off: usize) -> u32 {
-    (b[off] as u32)
-        | ((b[off + 1] as u32) << 8)
-        | ((b[off + 2] as u32) << 16)
-        | ((b[off + 3] as u32) << 24)
+fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
+    let end = off.checked_add(2)?;
+    let bytes: [u8; 2] = b.get(off..end)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
 }
 
 #[inline]
-fn read_i32_le(b: &[u8], off: usize) -> i32 {
-    read_u32_le(b, off) as i32
+fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
+    let end = off.checked_add(4)?;
+    let bytes: [u8; 4] = b.get(off..end)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
 #[inline]
-fn read_f64_le(b: &[u8], off: usize) -> f64 {
-    let mut bits: u64 = 0;
-    for i in 0..8 {
-        bits |= (b[off + i] as u64) << (i * 8);
-    }
-    f64::from_bits(bits)
+fn read_i32_le(b: &[u8], off: usize) -> Option<i32> {
+    read_u32_le(b, off).map(|v| v as i32)
+}
+
+#[inline]
+fn read_f64_le(b: &[u8], off: usize) -> Option<f64> {
+    let end = off.checked_add(8)?;
+    let bytes: [u8; 8] = b.get(off..end)?.try_into().ok()?;
+    Some(f64::from_le_bytes(bytes))
 }
 
 // ---- Self-tests (mirror SurfaceRuleEvaluatorSelfTest) ---------------
@@ -506,5 +516,101 @@ mod tests {
         let bc: &[u8] = &[0xEE, OP_RETURN_DONE]; // unknown opcode 0xEE
         let tree = CompiledTree { bytecode: bc, biome_set_table: &[], blockstate_count: 0, random_factory_seeds: None };
         assert_eq!(evaluate(&tree, &ctx_default()), None);
+    }
+
+    #[test]
+    fn eval_truncated_opcodes_return_none() {
+        // Minimal valid encoding for each opcode that takes operands.
+        let minimal_opcodes: &[&[u8]] = &[
+            &[OP_BLOCK, 1, 0, 0, 0],
+            &[OP_IF_ELSE, 9, 0, 0, 0, 9, 0, 0, 0],
+            &[OP_SEQUENCE_NEXT, 5, 0, 0, 0],
+            &[OP_BIOME, 0, 0],
+            &[
+                OP_NOISE_THRESH,
+                0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+            &[OP_ABOVE_Y, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[OP_STONE_DEPTH, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[OP_WATER, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[OP_VERT_GRADIENT, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0],
+        ];
+        let ctx = ctx_default();
+        for full in minimal_opcodes {
+            let truncated = &full[..full.len() - 1];
+            let tree = CompiledTree {
+                bytecode: truncated,
+                biome_set_table: &[],
+                blockstate_count: 100,
+                random_factory_seeds: None,
+            };
+            assert_eq!(evaluate(&tree, &ctx), None, "opcode 0x{:02x} did not return None", full[0]);
+        }
+    }
+
+    #[test]
+    fn eval_if_else_backward_jump_returns_none() {
+        // OP_HOLE (at 0) -> OP_IF_ELSE (at 1) with then=0, else=0 -> backward jump
+        let bc: &[u8] = &[
+            OP_HOLE,
+            OP_IF_ELSE,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+            OP_RETURN_DONE,
+        ];
+        let tree = CompiledTree {
+            bytecode: bc,
+            biome_set_table: &[],
+            blockstate_count: 100,
+            random_factory_seeds: None,
+        };
+        assert_eq!(evaluate(&tree, &ctx_default()), None);
+    }
+
+    #[test]
+    fn eval_double_not_cancels_and_single_not_inverts() {
+        let build = |prefix: &[u8]| -> Vec<u8> {
+            let mut bc = Vec::new();
+            bc.extend_from_slice(prefix);
+            bc.push(OP_STEEP);
+            bc.push(OP_IF_ELSE);
+            let then_slot = bc.len();
+            bc.extend_from_slice(&[0, 0, 0, 0]);
+            let else_slot = bc.len();
+            bc.extend_from_slice(&[0, 0, 0, 0]);
+            let then_target = bc.len();
+            bc.push(OP_BLOCK);
+            bc.extend_from_slice(&42u32.to_le_bytes());
+            let else_target = bc.len();
+            bc.push(OP_RETURN_DONE);
+            bc[then_slot..then_slot + 4].copy_from_slice(&(then_target as u32).to_le_bytes());
+            bc[else_slot..else_slot + 4].copy_from_slice(&(else_target as u32).to_le_bytes());
+            bc
+        };
+
+        let bc_plain = build(&[]);
+        let bc_one_not = build(&[OP_NOT]);
+        let bc_two_not = build(&[OP_NOT, OP_NOT]);
+
+        for is_steep in [false, true] {
+            let mut ctx = ctx_default();
+            ctx.is_steep = is_steep;
+            let eval_bc = |bc: &[u8]| {
+                let tree = CompiledTree {
+                    bytecode: bc,
+                    biome_set_table: &[],
+                    blockstate_count: 100,
+                    random_factory_seeds: None,
+                };
+                evaluate(&tree, &ctx)
+            };
+            let expected_plain = if is_steep { Some(42) } else { None };
+            let expected_inverted = if is_steep { None } else { Some(42) };
+            assert_eq!(eval_bc(&bc_plain), expected_plain);
+            assert_eq!(eval_bc(&bc_two_not), expected_plain);
+            assert_eq!(eval_bc(&bc_one_not), expected_inverted);
+        }
     }
 }
