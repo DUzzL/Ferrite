@@ -5,13 +5,12 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import net.minecraft.core.BlockPos;
-import net.minecraft.server.level.ServerLevel;
+import me.apika.apikaprobe.bridge.BlockEntityTickers;
+
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.storage.ValueInput;
 
 /**
  * Re-evaluates ticker registration whenever the furnace's inventory
@@ -19,6 +18,13 @@ import net.minecraft.world.level.chunk.LevelChunk;
  * gates whether a ticker should exist, this one triggers the gate
  * to be re-asked the moment a hopper inserts fuel or input (via
  * AbstractFurnaceBlockEntity.setItem(int, ItemStack)).
+ *
+ * <p>The inventory and the burn/cook timers are also written without
+ * setItem when the block entity is loaded from data while it is already
+ * placed (/data merge, /setblock and /clone with block entity data,
+ * structure placement, a placed item carrying block entity data). The
+ * loadAdditional hook covers those; BlockEntityComponentsMixin covers
+ * items applied from the container component.
  *
  * <p>Idempotent: calling updateBlockEntityTicker when nothing
  * changed costs one HashMap lookup plus a getTicker dispatch.
@@ -41,13 +47,16 @@ public abstract class FurnaceStackChangeMixin {
 		at = @At("RETURN")
 	)
 	private void apikaprobe$reevalTickerOnStackChange(int slot, ItemStack stack, CallbackInfo ci) {
-		BlockEntity self = (BlockEntity) (Object) this;
-		Level level = self.getLevel();
-		if (!(level instanceof ServerLevel)) {
-			return;
-		}
-		BlockPos pos = self.getBlockPos();
-		LevelChunk chunk = level.getChunkAt(pos);
-		((WorldChunkInvoker) chunk).apikaprobe$updateBlockEntityTicker(self);
+		BlockEntityTickers.reevaluate((BlockEntity) (Object) this);
+	}
+
+	// During chunk load the block entity has no level yet and reevaluate
+	// returns early; the chunk registers the ticker with the loaded state.
+	@Inject(
+		method = "loadAdditional(Lnet/minecraft/world/level/storage/ValueInput;)V",
+		at = @At("TAIL")
+	)
+	private void apikaprobe$reevalTickerOnLoad(ValueInput input, CallbackInfo ci) {
+		BlockEntityTickers.reevaluate((BlockEntity) (Object) this);
 	}
 }
