@@ -10,6 +10,7 @@
 		"SignEditorChangeMixin",
 		"AbstractFurnaceBlockEntityAccessor",
 		"FurnaceStackChangeMixin",
+		"BlockEntityComponentsMixin",
 		"ServerWorldTickMixin",
 		"EntityCategoryMixin",
 		"MonsterBaseTickMixin",
