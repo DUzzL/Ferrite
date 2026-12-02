@@ -3,8 +3,10 @@ package me.apika.apikaprobe.worldgen.chunk;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Optional;
 import java.util.Properties;
 
@@ -39,9 +41,25 @@ public record PregenSnapshot(
 		p.setProperty("side", Integer.toString(iteratorState.side()));
 		p.setProperty("sidePos", Integer.toString(iteratorState.sidePos()));
 		p.setProperty("emitted", Integer.toString(iteratorState.emitted()));
-		Files.createDirectories(file.getParent());
-		try (OutputStream out = Files.newOutputStream(file)) {
-			p.store(out, "Ferrite pre-gen checkpoint -- safe to delete to start fresh");
+		Path parent = file.getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
+		}
+		Path tmp = file.resolveSibling(file.getFileName().toString() + ".tmp");
+		try {
+			try (OutputStream out = Files.newOutputStream(tmp)) {
+				p.store(out, "Ferrite pre-gen checkpoint -- safe to delete to start fresh");
+			}
+			try {
+				Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} catch (IOException | RuntimeException e) {
+			try {
+				Files.deleteIfExists(tmp);
+			} catch (IOException ignored) {}
+			throw e;
 		}
 	}
 
@@ -50,7 +68,7 @@ public record PregenSnapshot(
 		Properties p = new Properties();
 		try (InputStream in = Files.newInputStream(file)) {
 			p.load(in);
-		} catch (IOException e) {
+		} catch (IOException | IllegalArgumentException e) {
 			return Optional.empty();
 		}
 		try {
