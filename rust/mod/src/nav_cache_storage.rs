@@ -91,29 +91,29 @@ pub fn fill_section(id: SectionId, raw: &[u8]) {
     while cells.len() < SECTION_SIZE {
         cells.push(CellData::default());
     }
-    sections().lock().unwrap().insert(id, cells);
+    sections().lock().unwrap_or_else(|e| e.into_inner()).insert(id, cells);
 }
 
 pub fn evict_section(id: SectionId) {
-    sections().lock().unwrap().remove(&id);
+    sections().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
 }
 
 /// Drop every cached section and release the map's backing storage.
 /// Called on server stop so a world quit does not pin the cache.
 pub fn clear_all() {
-    let mut map = sections().lock().unwrap();
+    let mut map = sections().lock().unwrap_or_else(|e| e.into_inner());
     map.clear();
     map.shrink_to_fit();
 }
 
 pub fn is_section_cached(id: SectionId) -> bool {
-    sections().lock().unwrap().contains_key(&id)
+    sections().lock().unwrap_or_else(|e| e.into_inner()).contains_key(&id)
 }
 
 pub fn get_cell(id: SectionId, cell_idx: usize) -> Option<CellData> {
     sections()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .get(&id)
         .and_then(|v| v.get(cell_idx))
         .copied()
