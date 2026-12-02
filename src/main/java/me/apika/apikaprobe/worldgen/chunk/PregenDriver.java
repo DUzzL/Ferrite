@@ -3,8 +3,11 @@ package me.apika.apikaprobe.worldgen.chunk;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
+import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentSkipListSet;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -34,8 +37,9 @@ public final class PregenDriver {
 	// 3721-chunk virgin runs: cap 50 = 90-96 chunks/s, cap 200 = 114-118/s,
 	// cap 400 = no further gain. TPS 20 held at all.
 	public static volatile int maxInflight =
-			Integer.getInteger("ferrite.pregen.inflight", 200);
+			Math.max(1, Integer.getInteger("ferrite.pregen.inflight", 200));
 	public static final int CHECKPOINT_INTERVAL = 100;
+	private static final long ACQUIRE_POLL_MS = 200L;
 	// Applies to the next manual run only; lifecycle and resume stay RING.
 	public static volatile ChunkOrder order = ChunkOrder.RING;
 
@@ -51,8 +55,11 @@ public final class PregenDriver {
 	private final int total;
 	// Snapshot at construction so the end-of-run drain acquires exactly
 	// what this run's semaphore was built with, even if the tunable moves.
-	private final int inflightCap = maxInflight;
+	private final int inflightCap = Math.max(1, maxInflight);
 	private final Semaphore inflight = new Semaphore(inflightCap);
+	// Chunks handed out by the iterator that have not finished yet, numbered
+	// by the iterator's emitted count at the time they were handed out.
+	private final ConcurrentSkipListSet<Integer> unfinished = new ConcurrentSkipListSet<>();
 	private final SlidingWindowRate rate = new SlidingWindowRate();
 	private final AtomicInteger done = new AtomicInteger();
 	private final AtomicInteger skipped = new AtomicInteger();
@@ -130,21 +137,79 @@ public final class PregenDriver {
 	public double chunksPerSecond() { return rate.chunksPerSecond(); }
 	public boolean isCancelled() { return cancelled; }
 
+	private boolean acquirePermitForNextChunk() {
+		while (!cancelled) {
+			try {
+				if (inflight.tryAcquire(ACQUIRE_POLL_MS, TimeUnit.MILLISECONDS)) {
+					return true;
+				}
+			} catch (InterruptedException ignored) {
+				// Re-check cancelled on the next poll.
+			}
+		}
+		return false;
+	}
+
+	// Returns true when every submitted chunk released its permit; returns false
+	// if the server stopped running and queued tasks will never execute.
+	private boolean drainInflight() {
+		while (true) {
+			if (cancelled && !world.getServer().isRunning()) {
+				return false;
+			}
+			try {
+				if (inflight.tryAcquire(inflightCap, ACQUIRE_POLL_MS, TimeUnit.MILLISECONDS)) {
+					return true;
+				}
+			} catch (InterruptedException ignored) {
+				// Re-check stop condition on the next poll.
+			}
+		}
+	}
+
+	// Moves the safe checkpoint forward over every queued snapshot whose chunks
+	// have all finished. A snapshot taken after E chunks were handed out is safe
+	// once no chunk numbered E or lower is still unfinished.
+	static ConcentricChunkIterator.State advanceSafeCheckpoint(
+			ArrayDeque<ConcentricChunkIterator.State> pending,
+			ConcentricChunkIterator.State currentSafe,
+			int lowestUnfinished) {
+		ConcentricChunkIterator.State safe = currentSafe;
+		while (!pending.isEmpty() && pending.peekFirst().emitted() < lowestUnfinished) {
+			safe = pending.removeFirst();
+		}
+		return safe;
+	}
+
+	private int lowestUnfinished() {
+		Integer lowest = unfinished.ceiling(Integer.MIN_VALUE);
+		return lowest == null ? Integer.MAX_VALUE : lowest;
+	}
+
 	private void loop() {
 		try {
+			// A checkpoint only ever covers chunks that finished, so a crash or
+			// an abandoned drain cannot make the resumed run skip unfinished ones.
+			ConcentricChunkIterator.State safeCheckpoint = iterator.snapshot();
+			ArrayDeque<ConcentricChunkIterator.State> pendingCheckpoints = new ArrayDeque<>();
 			int sinceLastCheckpoint = 0;
 			while (iterator.hasNext() && !cancelled) {
-				final ChunkPos pos = iterator.next();
-				inflight.acquireUninterruptibly();
+				if (!acquirePermitForNextChunk()) {
+					break;
+				}
 				if (cancelled) {
 					inflight.release();
 					break;
 				}
+				final ChunkPos pos = iterator.next();
+				final int seq = iterator.snapshot().emitted();
+				unfinished.add(seq);
 				CompletableFuture
 						.supplyAsync(() -> ChunkForcer.submitIfMissingAsync(world, pos.x(), pos.z()),
 								world.getServer())
 						.thenCompose(f -> f)
 						.whenComplete((generated, err) -> {
+							unfinished.remove(seq);
 							inflight.release();
 							if (err != null) {
 								me.apika.apikaprobe.bridge.ExampleMod.LOGGER.warn(
@@ -160,14 +225,22 @@ public final class PregenDriver {
 				if (++sinceLastCheckpoint >= CHECKPOINT_INTERVAL) {
 					sinceLastCheckpoint = 0;
 					if (checkpointer != null) {
-						checkpointer.onCheckpoint(iterator.snapshot());
+						pendingCheckpoints.addLast(iterator.snapshot());
+						safeCheckpoint = advanceSafeCheckpoint(
+								pendingCheckpoints, safeCheckpoint, lowestUnfinished());
+						checkpointer.onCheckpoint(safeCheckpoint);
 					}
 				}
 			}
-			inflight.acquireUninterruptibly(inflightCap);
+			boolean drained = drainInflight();
 			if (cancelled) {
 				if (checkpointer != null) {
-					checkpointer.onCheckpoint(iterator.snapshot());
+					// After a clean drain everything handed out has finished and the
+					// cursor itself is safe; otherwise stop at the first unfinished chunk.
+					pendingCheckpoints.addLast(iterator.snapshot());
+					checkpointer.onCheckpoint(advanceSafeCheckpoint(
+							pendingCheckpoints, safeCheckpoint,
+							drained ? Integer.MAX_VALUE : lowestUnfinished()));
 					checkpointer.onFinalize(false);
 				}
 				progress.onCancelled(done.get(), total);
