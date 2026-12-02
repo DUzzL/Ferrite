@@ -3,19 +3,19 @@ package me.apika.apikaprobe;
 import me.apika.apikaprobe.bridge.ExampleMod;
 
 import java.io.File;
-import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.util.Locale;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 public class RustBridge {
-  // Per-platform resource paths. The jar bundles all three; loadNativeLibrary
-  // picks the one that matches the host OS at runtime.
-  private static final String NATIVE_WINDOWS = "/assets/ferrite/natives/windows/rust_mod.dll";
-  private static final String NATIVE_LINUX   = "/assets/ferrite/natives/linux/librust_mod.so";
-  private static final String NATIVE_LINUX_AARCH64 = "/assets/ferrite/natives/linux-aarch64/librust_mod.so";
-  private static final String NATIVE_MACOS   = "/assets/ferrite/natives/macos/librust_mod.dylib";
+  // Per-platform resource paths. The jar bundles all four; loadNativeLibrary
+  // picks the one that matches the host OS and architecture at runtime.
+  static final String NATIVE_WINDOWS = "/assets/ferrite/natives/windows/rust_mod.dll";
+  static final String NATIVE_LINUX   = "/assets/ferrite/natives/linux/librust_mod.so";
+  static final String NATIVE_LINUX_AARCH64 = "/assets/ferrite/natives/linux-aarch64/librust_mod.so";
+  static final String NATIVE_MACOS   = "/assets/ferrite/natives/macos/librust_mod.dylib";
 
   public static final boolean NATIVE_AVAILABLE;
 
@@ -34,59 +34,55 @@ public class RustBridge {
   private RustBridge() {}
 
   private static boolean loadNativeLibrary() {
-    String osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-    String osArch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-    String resourcePath;
-    String tempSuffix;
-    if (osName.contains("win")) {
-      resourcePath = NATIVE_WINDOWS;
-      tempSuffix = ".dll";
-    } else if (osName.contains("linux")) {
-      if (osArch.contains("aarch64") || osArch.contains("arm64")) {
-        resourcePath = NATIVE_LINUX_AARCH64;
-      } else {
-        resourcePath = NATIVE_LINUX;
-      }
-      tempSuffix = ".so";
-    } else if (osName.contains("mac") || osName.contains("darwin")) {
-      resourcePath = NATIVE_MACOS;
-      tempSuffix = ".dylib";
-    } else {
-      ExampleMod.LOGGER.warn(
-          "rust_mod native library: unsupported OS \"{}\". Falling back to pure Java.",
-          osName);
-      return false;
-    }
-
-    // No cross-arch fallback: an x86_64 .so can never load on an aarch64
-    // JVM, so falling back only trades an honest "not bundled" log for a
-    // misleading "failed to load" one.
-    InputStream in = RustBridge.class.getResourceAsStream(resourcePath);
-    if (in == null) {
-      ExampleMod.LOGGER.error(
-          "rust_mod native not found in jar at {}. Jar built without native for this platform — running without native support.",
-          resourcePath);
-      return false;
-    }
-
+    Path tempPath = null;
     try {
-      File tempFile = File.createTempFile("rust_mod_", tempSuffix);
-      tempFile.deleteOnExit();
-      Files.copy(in, tempFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+      String osName = System.getProperty("os.name", "");
+      String osArch = System.getProperty("os.arch", "");
+      String resourcePath = NativeTarget.nativeResourceFor(osName, osArch);
+      if (resourcePath == null) {
+        ExampleMod.LOGGER.warn(
+            "rust_mod native library: unsupported OS/arch \"{}\" / \"{}\". Falling back to pure Java.",
+            osName, osArch);
+        return false;
+      }
 
-      System.load(tempFile.getAbsolutePath());
-      nativePath = tempFile.getAbsolutePath();
-      ExampleMod.LOGGER.info("Loaded rust_mod from {}", tempFile.getAbsolutePath());
-      return true;
-    } catch (UnsatisfiedLinkError | IOException e) {
+      // No cross-arch fallback: an x86_64 .so can never load on an aarch64
+      // JVM, so falling back only trades an honest "not bundled" log for a
+      // misleading "failed to load" one.
+      try (InputStream in = RustBridge.class.getResourceAsStream(resourcePath)) {
+        if (in == null) {
+          ExampleMod.LOGGER.error(
+              "rust_mod native not found in jar at {}. Jar built without native for this platform — running without native support.",
+              resourcePath);
+          return false;
+        }
+
+        String tempSuffix = resourcePath.substring(resourcePath.lastIndexOf('.'));
+        File tempFile = File.createTempFile("rust_mod_", tempSuffix);
+        tempFile.deleteOnExit();
+        tempPath = tempFile.toPath();
+        // Write into the pre-created file rather than Files.copy(..., REPLACE_EXISTING),
+        // which unlinks and recreates the path and drops createTempFile's owner-only mode.
+        try (OutputStream out = Files.newOutputStream(
+            tempPath, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+          in.transferTo(out);
+        }
+
+        System.load(tempFile.getAbsolutePath());
+        nativePath = tempFile.getAbsolutePath();
+        ExampleMod.LOGGER.info("Loaded rust_mod from {}", tempFile.getAbsolutePath());
+        return true;
+      }
+    } catch (Throwable t) {
+      if (tempPath != null) {
+        try {
+          Files.deleteIfExists(tempPath);
+        } catch (Throwable ignored) {}
+      }
       ExampleMod.LOGGER.error(
           "rust_mod native library failed to load — falling back to Java. Reason: {}",
-          e.getMessage());
+          t.toString());
       return false;
-    } finally {
-      try {
-        in.close();
-      } catch (IOException ignored) {}
     }
   }
 
