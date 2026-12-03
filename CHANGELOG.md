@@ -19,7 +19,7 @@ marks pre-release research builds.
 - **Malformed input at the JNI boundary.** Unaligned physics snapshots, truncated surface bytecode, backward jumps and oversized counts are rejected instead of read.
 - **Native library selection.** A JVM reporting `Darwin` got the Windows DLL; platforms without a bundled library now fall back to vanilla with one log line.
 - **`/ferrite` subcommands that need the native library (#21).** They report `native unavailable` instead of throwing.
-- **Opening a second world in one session.** Rust worldgen state is rebuilt per world, and per-world caches are released when the server stops.
+- **Opening a second world in one session.** Rust worldgen state is rebuilt per world, and per-world caches are released when the server stops. The entity query monitor kept the stopped server thread, and with it the whole closed world, in memory until the next world started.
 - **Pregen, server stop and crashes.** The driver no longer hangs on shutdown. A resumed run walks the square again from the centre and skips what is on disk: a finished chunk is written seconds later, so after a crash the checkpoint was thousands of chunks ahead of the region files and the resumed run left them out. The done marker is written after the level has been saved.
 
 ### Changed
@@ -27,7 +27,7 @@ marks pre-release research builds.
 - **The jar carries `LICENSES.md`** (third-party notices); the sources jar no longer carries the compiled natives.
 - **Local builds on Intel Macs** build the x86_64 library instead of the arm64 one.
 - **Tests run under Fabric Loader.** One test loads every server-side mixin target, so a mixin that no longer applies fails the build. Another loads the native library and sends a cramming batch across JNI.
-- **In-game tests.** `./gradlew runGameTest` starts a headless server and runs cramming, entity query, furnace and redstone scenarios against vanilla in a real level; `./gradlew build` runs them too. They live in `src/gametest` and are not part of the jar.
+- **In-game tests.** `./gradlew runGameTest` starts a headless server and runs cramming, entity query, furnace and redstone scenarios against vanilla in a real level; `./gradlew build` runs them too. They live in `src/gametest` and are not part of the jar. `./gradlew runClientGameTest` opens a client window and switches between three worlds in one session; it is not part of `build`.
 
 ## [0.7.5-alpha] - 2026-10-23
 

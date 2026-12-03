@@ -175,14 +175,15 @@ loom {
 
 // In-game tests: a second mod in src/gametest that only exists in the dev
 // environment. `runGameTest` starts a headless server, runs every @GameTest
-// and stops; `test` depends on it. The released jar is built from the main
-// and client source sets only.
+// and stops; `test` depends on it. `runClientGameTest` opens a client window
+// and runs the client tests; nothing depends on it. The released jar is built
+// from the main and client source sets only.
 fabricApi {
 	configureTests {
 		createSourceSet = true
 		modId = "ferrite-gametest"
 		enableGameTests = true
-		enableClientGameTests = false
+		enableClientGameTests = true
 		eula = false
 	}
 }
