@@ -145,9 +145,137 @@ public class CrammingGameTest {
 		helper.succeed();
 	}
 
+	/**
+	 * Two herds of twenty-seven mobs, each on one spot, with so little health
+	 * that one hit kills. Vanilla runs the first herd mob by mob: a dead mob
+	 * is missing from the lists of the mobs after it, so the third death
+	 * leaves 24 and nobody after that draws from its random source. The
+	 * batch runs the second herd, which starts from the same seeds, and has
+	 * to kill the same mobs. Deciding every mob from the counts before the
+	 * first death kills more.
+	 *
+	 * <p>Velocity is not compared. After a death vanilla's later mobs no
+	 * longer push against the dead one; the batch takes its pushes from the
+	 * snapshot.
+	 */
+	@GameTest
+	public void frozenCrammingDeathsMatchVanilla(GameTestHelper helper) {
+		if (!Native.availableOrSkip(helper)) return;
+		ServerLevel level = helper.getLevel();
+		int limit = level.getGameRules().get(GameRules.MAX_ENTITY_CRAMMING);
+		if (limit != 24) {
+			throw helper.assertionException("test assumes maxEntityCramming 24, found " + limit);
+		}
+		List<Mob> vanillaHerd = herd(helper, 2.5, 2.5, 27);
+		List<Mob> batchHerd = herd(helper, 5.5, 5.5, 27);
+		reset(vanillaHerd);
+		reset(batchHerd);
+		for (int i = 0; i < vanillaHerd.size(); i++) {
+			vanillaHerd.get(i).setHealth(4.0F);
+			batchHerd.get(i).setHealth(4.0F);
+		}
+
+		boolean enabledBefore = CrammingDispatcher.ENABLED;
+		boolean failBefore = Probes.failCramming;
+		Outcome[] vanilla = new Outcome[vanillaHerd.size()];
+		try {
+			CrammingDispatcher.ENABLED = false;
+			for (Mob mob : vanillaHerd) {
+				invoke(PUSH_ENTITIES, mob);
+			}
+			// Read the first herd now: the batch below covers the whole
+			// level and gives its dying mobs another pass.
+			for (int i = 0; i < vanilla.length; i++) {
+				vanilla[i] = Outcome.of(vanillaHerd.get(i));
+			}
+			CrammingDispatcher.ENABLED = true;
+			Probes.failCramming = false;
+			Probes.countCramming = false;
+			if (!Boolean.TRUE.equals(invoke(RUN_BATCH, null, level))) {
+				throw helper.assertionException("the native batch did not complete");
+			}
+		} finally {
+			CrammingDispatcher.ENABLED = enabledBefore;
+			Probes.failCramming = failBefore;
+			Probes.countCramming = true;
+		}
+
+		int alive = 0;
+		for (int i = 0; i < vanilla.length; i++) {
+			Outcome batch = Outcome.of(batchHerd.get(i));
+			if (Float.intBitsToFloat(vanilla[i].health) > 0.0F) alive++;
+			if (vanilla[i].health != batch.health || vanilla[i].nextRandom != batch.nextRandom) {
+				throw helper.assertionException("mob " + i + " vanilla " + vanilla[i].describe()
+						+ " batch " + batch.describe());
+			}
+		}
+		if (alive != limit) {
+			throw helper.assertionException("vanilla left " + alive + " mobs alive, the test needs it to stop at " + limit);
+		}
+		helper.succeed();
+	}
+
 	// ---------------------------------------------------------------------
 	// Wiring through real ticks
 	// ---------------------------------------------------------------------
+
+	/**
+	 * Four closed 1x1 cells with forty pigs each, ticked for ten seconds.
+	 * Vanilla thins every cell down to maxEntityCramming and stops there.
+	 *
+	 * <p>The test has an environment of its own, which gives it a batch of
+	 * its own: the test above switches the dispatcher off for the whole
+	 * level for a few ticks, and vanilla would do the thinning meanwhile.
+	 */
+	@GameTest(maxTicks = 260, environment = "ferrite-gametest:crowd")
+	public void crowdedCellIsThinnedToTheLimit(GameTestHelper helper) {
+		if (!Native.availableOrSkip(helper)) return;
+		int limit = helper.getLevel().getGameRules().get(GameRules.MAX_ENTITY_CRAMMING);
+		if (limit != 24) {
+			throw helper.assertionException("test assumes maxEntityCramming 24, found " + limit);
+		}
+		int[][] cells = {{1, 1}, {1, 4}, {4, 1}, {4, 4}};
+		for (int x = 0; x <= 5; x++) {
+			for (int z = 0; z <= 5; z++) {
+				helper.setBlock(x, 0, z, Blocks.STONE);
+				for (int y = 1; y <= 3; y++) {
+					helper.setBlock(x, y, z, Blocks.GLASS);
+				}
+			}
+		}
+		List<List<Mob>> herds = new ArrayList<>();
+		for (int[] cell : cells) {
+			helper.setBlock(cell[0], 1, cell[1], Blocks.AIR);
+			helper.setBlock(cell[0], 2, cell[1], Blocks.AIR);
+			List<Mob> herd = new ArrayList<>();
+			for (int i = 0; i < 40; i++) {
+				herd.add(spawnStillAtHeight(helper, EntityTypes.PIG, cell[0] + 0.5, 1.0, cell[1] + 0.5));
+			}
+			herds.add(herd);
+		}
+		boolean enabledBefore = CrammingDispatcher.ENABLED;
+		CrammingDispatcher.ENABLED = true;
+		int nativeBefore = Probes.crammingNativeCalls.get();
+		Runnable restore = () -> CrammingDispatcher.ENABLED = enabledBefore;
+
+		helper.runAfterDelay(200, () -> guarded(restore, () -> {
+			if (Probes.crammingNativeCalls.get() - nativeBefore < 100) {
+				throw helper.assertionException("the native batch did not run in these ticks");
+			}
+			for (int c = 0; c < herds.size(); c++) {
+				int alive = 0;
+				for (Mob mob : herds.get(c)) {
+					if (mob.isAlive()) alive++;
+				}
+				if (alive != limit) {
+					throw helper.assertionException("cell " + c + " has " + alive
+							+ " pigs alive, vanilla stops at " + limit);
+				}
+			}
+			restore.run();
+			helper.succeed();
+		}));
+	}
 
 	/**
 	 * Runs the same four mobs through three phases of five ticks: batch on,
@@ -251,6 +379,17 @@ public class CrammingGameTest {
 		int[] counts = new int[mobs.size()];
 		for (int i = 0; i < counts.length; i++) counts[i] = Probes.vanillaPushBodies(mobs.get(i).getId());
 		return counts;
+	}
+
+	// Pigs on one spot, every one overlapping every other, no two alike.
+	private static List<Mob> herd(GameTestHelper helper, double x, double z, int size) {
+		List<Mob> mobs = new ArrayList<>();
+		for (int i = 0; i < size; i++) {
+			double angle = i * 2.399963229728653; // golden angle
+			double radius = 0.02 + 0.006 * i;
+			mobs.add(spawnStill(helper, EntityTypes.PIG, x + radius * Math.cos(angle), z + radius * Math.sin(angle)));
+		}
+		return mobs;
 	}
 
 	private static <E extends Mob> E spawnStill(GameTestHelper helper, EntityType<E> type, double x, double z) {

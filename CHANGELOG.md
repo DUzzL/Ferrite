@@ -11,6 +11,7 @@ marks pre-release research builds.
 - **Cramming crash with parallel entity ticking (#22).** Batches run before entity ticks; above 2048 mobs, vanilla cramming runs.
 - **Entity tick monitor crash with parallel entity ticking.** Shared counters are thread-safe.
 - **Mob cramming pushes and damage follow vanilla.** Pairs were pushed half as hard as vanilla, the damage roll counted a different set of entities, and sleeping mobs and mobs outside ticking range took part. Still mob against mob only: players, minecarts and boats next to a mob are not counted.
+- **Cramming no longer kills below the limit.** The batch decided every mob's damage from the counts at the start of the tick, so several mobs of one crowd could die in the same tick and 40 pigs in a 1x1 cell ended at 16 to 24. Vanilla always stops at 24. After the first death in a tick the remaining mobs are now checked the way vanilla does it.
 - **Climate tree is built like vanilla 26.3.** Node size 19 and vanilla's bucket order; the tree shape is tested against dumps from the 26.3 jar.
 - **Ore oracle and Lithium (#24).** Section copies go through the public constructor, which is where Lithium sets up its per-section data, and an oracle failure no longer aborts the feature.
 - **Furnaces filled from saved data or item components start smelting.** The ticker gate left them frozen until a block update.

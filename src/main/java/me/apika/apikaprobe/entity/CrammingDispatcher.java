@@ -37,6 +37,13 @@ import net.minecraft.server.level.ServerLevel;
  * but not bit-identical: the batch reads one position snapshot before the
  * entity ticks, vanilla reads positions as they change during the tick.
  *
+ * Deaths are the exception. Vanilla runs the mobs one after the other, and a
+ * mob that dies of cramming is missing from the lists of every mob after it,
+ * so a crowd is thinned down to maxEntityCramming and no further. Once a mob
+ * has died in step 5, the mobs after it are therefore checked with vanilla's
+ * own query on the level as it is now, not with the snapshot counts. Their
+ * pushes still come from the snapshot.
+ *
  * Only Mob-vs-Mob pairs are handled. Known gaps towards vanilla while the
  * batch is active: mobs do not list non-Mob pushables (players, minecarts,
  * boats) in their own pass, team collision rules are not applied, and
@@ -157,14 +164,21 @@ public final class CrammingDispatcher {
 				net.minecraft.world.level.gamerules.GameRules.MAX_ENTITY_CRAMMING);
 		int pushedThisBatch = 0;
 		int damagedThisBatch = 0;
+		// A mob died earlier in this loop: the snapshot counts of the mobs
+		// after it may still include it.
+		boolean diedInBatch = false;
 		for (int i = 0; i < count; i++) {
 			LivingEntity e = MOB_SCRATCH.get(i);
-			if (maxCramming > 0
-					&& PUSHABLE_COUNT[i] > maxCramming - 1
-					&& e.getRandom().nextInt(4) == 0
-					&& CROWDED_COUNT[i] > maxCramming - 1) {
-				e.hurtServer(world, world.damageSources().cramming(), 6.0F);
-				damagedThisBatch++;
+			if (maxCramming > 0 && PUSHABLE_COUNT[i] > maxCramming - 1) {
+				boolean hit = diedInBatch
+						? crammedNow(world, e, maxCramming)
+						: e.getRandom().nextInt(4) == 0 && CROWDED_COUNT[i] > maxCramming - 1;
+				if (hit) {
+					boolean wasAlive = e.isAlive();
+					e.hurtServer(world, world.damageSources().cramming(), 6.0F);
+					damagedThisBatch++;
+					if (wasAlive && !e.isAlive()) diedInBatch = true;
+				}
 			}
 
 			double dx = ACCUM_DX[i];
@@ -180,6 +194,19 @@ public final class CrammingDispatcher {
 		diagPushed += pushedThisBatch;
 		diagDamaged += damagedThisBatch;
 		return true;
+	}
+
+	// Vanilla's damage gate on the level as it is now, for a mob whose
+	// snapshot count is out of date because a neighbour died in this batch.
+	// Draws from the mob's random source exactly when vanilla would.
+	private static boolean crammedNow(ServerLevel world, LivingEntity e, int maxCramming) {
+		List<Entity> pushable = world.getPushableEntities(e, e.getBoundingBox());
+		if (pushable.size() <= maxCramming - 1 || e.getRandom().nextInt(4) != 0) return false;
+		int crowded = 0;
+		for (Entity other : pushable) {
+			if (!other.isPassenger()) crowded++;
+		}
+		return crowded > maxCramming - 1;
 	}
 
 	/** Drops every reference to the stopped server's levels and entities. */
