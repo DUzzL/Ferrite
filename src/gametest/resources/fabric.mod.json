@@ -12,6 +12,9 @@
 			"me.apika.apikaprobe.gametest.EntityQueryGameTest",
 			"me.apika.apikaprobe.gametest.RedstoneFallbackGameTest",
 			"me.apika.apikaprobe.gametest.FurnaceGateGameTest"
+		],
+		"fabric-client-gametest": [
+			"me.apika.apikaprobe.gametest.client.WorldSwitchClientGameTest"
 		]
 	},
 	"depends": {
