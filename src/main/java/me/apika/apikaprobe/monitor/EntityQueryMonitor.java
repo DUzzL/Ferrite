@@ -61,6 +61,13 @@ public final class EntityQueryMonitor {
 		});
 	}
 
+	// A finished thread still references its task, and the server thread's
+	// task holds the server with every level of the closed world.
+	public static void onServerStopped() {
+		serverThread = null;
+		depth = 0;
+	}
+
 	// Caller-attribution probe (-Dferrite.entityquery.callers=true):
 	// samples 1/16 outer queries, walks to the first frame outside the
 	// query plumbing, buckets by class#method. Scoping instrument for the
