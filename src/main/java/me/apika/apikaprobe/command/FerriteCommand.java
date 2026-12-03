@@ -517,6 +517,7 @@ public final class FerriteCommand {
 	}
 
 	private static int ffmBench(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "ffm-bench")) return 0;
 		sendFeedback(ctx, "[ffm-bench] running JNI vs java.lang.foreign boundary bench (takes a few seconds)", false);
 		try {
 			for (me.apika.apikaprobe.bench.FfmBoundaryBench.Line line
@@ -534,6 +535,7 @@ public final class FerriteCommand {
 	}
 
 	private static int redstoneBench(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "redstone-bench")) return 0;
 		int[] sizes = {100, 1000, 10000};
 		sendFeedback(ctx, "[redstone-bench] running (see latest.log for full results)", false);
 		ExampleMod.LOGGER.info("[redstone-bench] Phase 1 priority queue bench — gate: Rust ≥2× Java at N≥1000");
