@@ -35,7 +35,7 @@ public class EntityQueryGameTest {
 	public void tallPaintingIsFoundAtItsBottomRow(GameTestHelper helper) {
 		ServerLevel level = helper.getLevel();
 		long mismatchesBefore = EntityCellIndex.oracleMismatches;
-		long scannedBefore = EntityCellIndex.scanned;
+		long filteredBefore = filteredQueries();
 
 		Holder<PaintingVariant> variant = level.registryAccess()
 				.lookupOrThrow(Registries.PAINTING_VARIANT)
@@ -61,7 +61,7 @@ public class EntityQueryGameTest {
 		}
 
 		compareWithScan(helper, level, box.inflate(3.0), 400, 11L);
-		expectOracleQuiet(helper, mismatchesBefore, scannedBefore);
+		expectOracleQuiet(helper, mismatchesBefore, filteredBefore);
 		painting.discard();
 		helper.succeed();
 	}
@@ -71,7 +71,7 @@ public class EntityQueryGameTest {
 	public void entityThatGrowsInPlaceIsFoundAtItsNewEdges(GameTestHelper helper) {
 		ServerLevel level = helper.getLevel();
 		long mismatchesBefore = EntityCellIndex.oracleMismatches;
-		long scannedBefore = EntityCellIndex.scanned;
+		long filteredBefore = filteredQueries();
 
 		Slime slime = helper.spawnWithNoFreeWill(EntityTypes.SLIME, new Vec3(4.5, 2.0, 4.5));
 		slime.setPersistenceRequired();
@@ -101,7 +101,7 @@ public class EntityQueryGameTest {
 		}
 
 		compareWithScan(helper, level, grown.inflate(3.0), 400, 23L);
-		expectOracleQuiet(helper, mismatchesBefore, scannedBefore);
+		expectOracleQuiet(helper, mismatchesBefore, filteredBefore);
 		slime.discard();
 		helper.succeed();
 	}
@@ -136,11 +136,20 @@ public class EntityQueryGameTest {
 		}
 	}
 
-	private static void expectOracleQuiet(GameTestHelper helper, long mismatchesBefore, long scannedBefore) {
+	// Work done by the mod's filter. A section with few entities walks its
+	// list and counts every entity in `scanned`. A crowded section answers
+	// from its grid, and a sampled grid query counts in `oracleChecks` only.
+	// Which of the two a test gets depends on what other tests have put into
+	// the same section.
+	private static long filteredQueries() {
+		return EntityCellIndex.scanned + EntityCellIndex.oracleChecks;
+	}
+
+	private static void expectOracleQuiet(GameTestHelper helper, long mismatchesBefore, long filteredBefore) {
 		if (!EntityCellIndex.ENABLED) {
 			return;
 		}
-		if (EntityCellIndex.scanned == scannedBefore) {
+		if (filteredQueries() == filteredBefore) {
 			throw helper.assertionException("the position filter never ran, the test checks nothing");
 		}
 		if (EntityCellIndex.oracleMismatches != mismatchesBefore) {
