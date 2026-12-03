@@ -83,13 +83,19 @@ public final class PregenLifecycle {
 		Optional<PregenSnapshot> resume = PregenSnapshot.readFrom(snapshotFile);
 		if (resume.isPresent()) {
 			PregenSnapshot snap = resume.get();
+			// The snapshot says which square is unfinished, not which chunks are
+			// on disk: vanilla writes a generated chunk seconds after it finished,
+			// so after a crash the checkpoint can be thousands of chunks ahead of
+			// the region files. Walk the square again from the centre; chunks
+			// that are already saved are skipped by a status scan.
 			ExampleMod.LOGGER.info(
-					"[ferrite-pregen] resuming from snapshot @ chunk ({}, {}) radius={} (already done {}/{})",
+					"[ferrite-pregen] resuming @ chunk ({}, {}) radius={} (checkpoint at {}/{}, saved chunks are skipped)",
 					snap.centerX(), snap.centerZ(), snap.radius(),
 					snap.iteratorState().emitted(),
 					(2 * snap.radius() + 1) * (2 * snap.radius() + 1));
 			startBossBar(server, snap.centerX(), snap.centerZ(), snap.radius());
-			PregenDriver.runFromSnapshot(overworld, snap, new BossBarListener(),
+			PregenDriver.run(overworld, snap.centerX(), snap.centerZ(), snap.radius(),
+					new BossBarListener(),
 					new FileCheckpointer(snapshotFile, doneMarker, worldName,
 							snap.centerX(), snap.centerZ(), snap.radius()));
 			// Clear any singleplayer request for this world too — we are

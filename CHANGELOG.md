@@ -20,7 +20,7 @@ marks pre-release research builds.
 - **Native library selection.** A JVM reporting `Darwin` got the Windows DLL; platforms without a bundled library now fall back to vanilla with one log line.
 - **`/ferrite` subcommands that need the native library (#21).** They report `native unavailable` instead of throwing.
 - **Opening a second world in one session.** Rust worldgen state is rebuilt per world, and per-world caches are released when the server stops.
-- **Pregen and server stop.** The driver no longer hangs on shutdown, and a resumed run does not skip chunks that were in flight at the last checkpoint.
+- **Pregen, server stop and crashes.** The driver no longer hangs on shutdown. A resumed run walks the square again from the centre and skips what is on disk: a finished chunk is written seconds later, so after a crash the checkpoint was thousands of chunks ahead of the region files and the resumed run left them out. The done marker is written after the level has been saved.
 
 ### Changed
 - **`fabric.mod.json` requires Java 25**, matching the class files.
