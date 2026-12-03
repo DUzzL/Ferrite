@@ -3,7 +3,7 @@
 	"id": "ferrite",
 	"version": "${version}",
 	"name": "Ferrite",
-	"description": "Performance research mod — Rust-powered diagnostics and world features for Minecraft. Logs chunk gen and entity render costs to console.",
+	"description": "Server-side performance mod for Minecraft that moves hot paths to native Rust over JNI while keeping vanilla behavior.",
 	"authors": [
 		"NoZeroG"
 	],
@@ -32,7 +32,7 @@
 	"depends": {
 		"fabricloader": ">=0.19.5",
 		"minecraft": ">=26.3- <26.4",
-		"java": ">=21",
+		"java": ">=25",
 		"fabric-api": "*"
 	},
 	"suggests": { }

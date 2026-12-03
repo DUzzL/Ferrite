@@ -21,9 +21,14 @@ import net.minecraft.core.BlockPos;
  * Dirty grids rebuild on next query. Cell math uses the entity's feet
  * block position; query bounds are padded by the section's max observed
  * entity extents plus one block, mirroring the filter variant.
+ *
+ * A member without a cached position has no cell. It is kept in one extra
+ * row that every query visits, as the filter variant lets it always pass.
  */
 public final class SectionGrid {
 	private static final int CELLS = 64;
+	/** Row of members with no cached position; part of every query. */
+	private static final int NO_CELL = CELLS;
 
 	private final int words;
 	private final long[] bits;
@@ -40,7 +45,7 @@ public final class SectionGrid {
 
 	public SectionGrid(int capacity, int originX, int originY, int originZ) {
 		this.words = Math.max(1, (capacity + 63) >> 6);
-		this.bits = new long[CELLS * words];
+		this.bits = new long[(CELLS + 1) * words];
 		this.indexOf = new IdentityHashMap<>(capacity * 2);
 		this.originX = originX;
 		this.originY = originY;
@@ -74,7 +79,7 @@ public final class SectionGrid {
 			Object e = list.get(i);
 			indexOf.put(e, i);
 			long packed = e instanceof CellHolder holder ? holder.ferrite$packedPos() : Long.MIN_VALUE;
-			int cell = packed == Long.MIN_VALUE ? 0 : cellOfPacked(packed);
+			int cell = packed == Long.MIN_VALUE ? NO_CELL : cellOfPacked(packed);
 			bits[cell * words + (i >> 6)] |= 1L << (i & 63);
 		}
 		dirty = list.size() > capacity();
@@ -87,7 +92,7 @@ public final class SectionGrid {
 			return;
 		}
 		indexOf.put(entity, listIndex);
-		int cell = packed == Long.MIN_VALUE ? 0 : cellOfPacked(packed);
+		int cell = packed == Long.MIN_VALUE ? NO_CELL : cellOfPacked(packed);
 		bits[cell * words + (listIndex >> 6)] |= 1L << (listIndex & 63);
 	}
 
@@ -98,8 +103,8 @@ public final class SectionGrid {
 			dirty = true;
 			return;
 		}
-		int oldCell = oldPacked == Long.MIN_VALUE ? 0 : cellOfPacked(oldPacked);
-		int newCell = newPacked == Long.MIN_VALUE ? 0 : cellOfPacked(newPacked);
+		int oldCell = oldPacked == Long.MIN_VALUE ? NO_CELL : cellOfPacked(oldPacked);
+		int newCell = newPacked == Long.MIN_VALUE ? NO_CELL : cellOfPacked(newPacked);
 		if (oldCell == newCell) return;
 		int word = idx >> 6;
 		long bit = 1L << (idx & 63);
@@ -113,14 +118,13 @@ public final class SectionGrid {
 	 * Returns false if the visitor aborted.
 	 */
 	public boolean query(int minLX, int minLY, int minLZ, int maxLX, int maxLY, int maxLZ, Visitor visitor) {
-		if (maxLX < 0 || maxLY < 0 || maxLZ < 0 || minLX > 15 || minLY > 15 || minLZ > 15) {
-			return true;
-		}
+		// A range outside the section leaves the cell loops empty.
+		boolean outside = maxLX < 0 || maxLY < 0 || maxLZ < 0 || minLX > 15 || minLY > 15 || minLZ > 15;
 		int cx0 = Math.max(minLX, 0) >> 2, cx1 = Math.min(maxLX, 15) >> 2;
-		int cy0 = Math.max(minLY, 0) >> 2, cy1 = Math.min(maxLY, 15) >> 2;
+		int cy0 = Math.max(minLY, 0) >> 2, cy1 = outside ? -1 : Math.min(maxLY, 15) >> 2;
 		int cz0 = Math.max(minLZ, 0) >> 2, cz1 = Math.min(maxLZ, 15) >> 2;
 		for (int w = 0; w < words; w++) {
-			long m = 0L;
+			long m = bits[NO_CELL * words + w];
 			for (int cy = cy0; cy <= cy1; cy++) {
 				for (int cz = cz0; cz <= cz1; cz++) {
 					int rowBase = ((cy << 4) | (cz << 2));

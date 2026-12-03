@@ -365,10 +365,24 @@ public final class OreKernel {
 		}
 		RandomSource clone = new WorldgenRandom(new XoroshiroRandomSource(seed[0], seed[1]));
 		Sections copies = new Sections(level, true, xStart, yStart, zStart, sizeXZ, sizeY);
-		boolean placed = place(level, clone, targets, pure, size, discard, x0, x1, z0, z1, y0, y1,
-				xStart, yStart, zStart, sizeXZ, sizeY, copies);
-		copies.resolveAll();
-		return new Shadow(copies, placed, rngState(clone), xStart, yStart, zStart, sizeXZ, sizeY);
+		try {
+			boolean placed = place(level, clone, targets, pure, size, discard, x0, x1, z0, z1, y0, y1,
+					xStart, yStart, zStart, sizeXZ, sizeY, copies);
+			copies.resolveAll();
+			return new Shadow(copies, placed, rngState(clone), xStart, yStart, zStart, sizeXZ, sizeY);
+		} catch (RuntimeException e) {
+			// The shadow only touches copies and a cloned random, so dropping it leaves vanilla's run intact.
+			oracleFailed("shadow", e);
+			return null;
+		}
+	}
+
+	// The oracle is a diagnostic: a failure inside it must never fail the feature.
+	private static void oracleFailed(String stage, RuntimeException e) {
+		placeSkipped.increment();
+		if (logged.incrementAndGet() <= 8) {
+			ExampleMod.LOGGER.warn("[ferrite/ore] oracle {} skipped", stage, e);
+		}
 	}
 
 	public record Shadow(Sections copies, boolean placed, long[] rngEnd,
@@ -376,6 +390,14 @@ public final class OreKernel {
 
 	// Oracle, second half: vanilla has written; compare the box, the result and the random's end state.
 	public static void check(Shadow shadow, WorldGenRegion level, RandomSource random, boolean placed, BlockPos origin) {
+		try {
+			compare(shadow, level, random, placed, origin);
+		} catch (RuntimeException e) {
+			oracleFailed("check", e);
+		}
+	}
+
+	private static void compare(Shadow shadow, WorldGenRegion level, RandomSource random, boolean placed, BlockPos origin) {
 		placeChecks.increment();
 		Sections c = shadow.copies();
 		int xLo = shadow.xStart() - MARGIN;
@@ -542,7 +564,12 @@ public final class OreKernel {
 			int index = sy - this.minSectionY;
 			if (index < 0 || index >= this.sectionCount) return null;
 			LevelChunkSection section = this.level.getChunk(sx, sz).getSection(index);
-			if (this.copy) return section.copy();
+			if (this.copy) {
+				// Not section.copy(): its copy constructor skips recalcBlockCounts, and mods that keep
+				// per-section data (Lithium's random-tick index) set it up there. Writing to such a
+				// copy made their setBlockState hook throw. The biomes are only read, so they are shared.
+				return new LevelChunkSection(section.getStates().copy(), section.getBiomes());
+			}
 			section.acquire();
 			return section;
 		}

@@ -61,6 +61,7 @@ public final class WorldgenParity {
 	 * whichever RandomState the mixin happened to see last.
 	 */
 	public static Object findOverworldNoiseConfig() {
+		if (!RustBridge.NATIVE_AVAILABLE) return null;
 		long rustLo = RustBridge.worldgenRootSeedLo();
 		long rustHi = RustBridge.worldgenRootSeedHi();
 		for (Object nc : allNoiseConfigs) {

@@ -700,6 +700,9 @@ fn parse_node(bytes: &[u8], c: &mut usize) -> Result<DensityFunction, String> {
             let input = Box::new(parse_node(bytes, c)?);
             let min = read_f64(bytes, c)?;
             let max = read_f64(bytes, c)?;
+            if !(min <= max) {
+                return Err(format!("invalid clamp bounds: min={}, max={}", min, max));
+            }
             Ok(DensityFunction::Clamp { input, min, max })
         }
         opcode::Y_CLAMPED_GRADIENT => {
@@ -770,6 +773,9 @@ fn parse_node(bytes: &[u8], c: &mut usize) -> Result<DensityFunction, String> {
             let upper_bound = Box::new(parse_node(bytes, c)?);
             let lower_bound = read_i32(bytes, c)?;
             let cell_height = read_i32(bytes, c)?;
+            if cell_height <= 0 {
+                return Err(format!("invalid FindTopSurface cell_height: {}", cell_height));
+            }
             Ok(DensityFunction::FindTopSurface { density, upper_bound, lower_bound, cell_height })
         }
         opcode::END_ISLAND => Ok(DensityFunction::EndIsland(LazyEndIsland::new())),
@@ -797,6 +803,9 @@ fn parse_spline(bytes: &[u8], c: &mut usize) -> Result<DfSpline, String> {
         opcode::SPLINE_MULTIPOINT => {
             let coordinate = parse_node(bytes, c)?;
             let n = read_u16(bytes, c)? as usize;
+            if n == 0 {
+                return Err("multipoint spline must have at least one point".to_string());
+            }
             let mut locations = Vec::with_capacity(n);
             for _ in 0..n { locations.push(read_f32(bytes, c)?); }
             let mut derivatives = Vec::with_capacity(n);
@@ -1831,7 +1840,7 @@ fn clamped_map(v: f64, from: f64, to: f64, from_value: f64, to_value: f64) -> f6
 mod tests {
     use super::*;
     use crate::climate::RTree;
-    use crate::xoroshiro::{XoroshiroPositionalRandomFactory, XoroshiroRandomSource};
+    use crate::xoroshiro::XoroshiroRandomSource;
     use std::collections::HashMap;
 
     fn empty_state() -> WorldgenState {
@@ -2368,6 +2377,48 @@ mod tests {
         let buf = vec![0xFF];
         let r = parse_bytecode(&buf);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn bytecode_multipoint_spline_zero_points_is_error() {
+        let mut buf = Vec::new();
+        buf.push(opcode::SPLINE);
+        buf.push(opcode::SPLINE_MULTIPOINT);
+        emit_constant(&mut buf, 0.0);
+        buf.extend_from_slice(&0_u16.to_ne_bytes());
+        assert!(parse_bytecode(&buf).is_err());
+    }
+
+    #[test]
+    fn bytecode_clamp_invalid_bounds_is_error() {
+        // min > max
+        let mut buf = Vec::new();
+        buf.push(opcode::CLAMP);
+        emit_constant(&mut buf, 0.0);
+        buf.extend_from_slice(&5.0_f64.to_ne_bytes());
+        buf.extend_from_slice(&1.0_f64.to_ne_bytes());
+        assert!(parse_bytecode(&buf).is_err());
+
+        // NaN bound
+        let mut buf_nan = Vec::new();
+        buf_nan.push(opcode::CLAMP);
+        emit_constant(&mut buf_nan, 0.0);
+        buf_nan.extend_from_slice(&f64::NAN.to_ne_bytes());
+        buf_nan.extend_from_slice(&1.0_f64.to_ne_bytes());
+        assert!(parse_bytecode(&buf_nan).is_err());
+    }
+
+    #[test]
+    fn bytecode_find_top_surface_non_positive_cell_height_is_error() {
+        for cell_height in [0_i32, -4_i32] {
+            let mut buf = Vec::new();
+            buf.push(opcode::FIND_TOP_SURFACE);
+            emit_constant(&mut buf, 0.0);
+            emit_constant(&mut buf, 64.0);
+            buf.extend_from_slice(&(-64_i32).to_ne_bytes());
+            buf.extend_from_slice(&cell_height.to_ne_bytes());
+            assert!(parse_bytecode(&buf).is_err());
+        }
     }
 
     /// Bounds on mapped variants. Note vanilla's `Mapped.create` uses

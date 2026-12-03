@@ -144,6 +144,7 @@ public final class BiomeParity {
 	 * reflective step fails.
 	 */
 	public static String lookupBiomeAt(int blockX, int blockY, int blockZ) {
+		if (!RustBridge.NATIVE_AVAILABLE) return null;
 		Object sampler = climateSampler.get();
 		if (sampler == null) return null;
 		List<String> names = WorldgenStateBootstrap.registeredBiomeNames();

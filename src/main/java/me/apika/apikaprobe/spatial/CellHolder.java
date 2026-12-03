@@ -10,4 +10,11 @@ public interface CellHolder {
 	long ferrite$packedPos();
 
 	void ferrite$setPackedPos(long packed);
+
+	/**
+	 * How far the bounding box reaches below the entity's block position.
+	 * 0 for entities standing on their position; a hanging entity sits at
+	 * the center of its box, so a 4-block-tall painting reports 2.
+	 */
+	float ferrite$boxBelow();
 }

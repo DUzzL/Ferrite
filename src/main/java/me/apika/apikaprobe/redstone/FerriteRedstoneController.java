@@ -7,8 +7,11 @@
  */
 package me.apika.apikaprobe.redstone;
 
+import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.Blocks;
@@ -31,17 +34,34 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Per-world handler map: redstone cascades hold mutable per-cascade
  * state ({@code nodes}, {@code updates}, {@code updating} flag), so
- * each {@link ServerLevel} gets its own {@link WireHandler}. The map
- * uses {@link WeakHashMap} keys so an unloaded / GC'd world doesn't
- * pin the handler in memory.
+ * each {@link ServerLevel} gets its own {@link WireHandler}. Each
+ * handler holds a strong reference to its {@link ServerLevel}, so
+ * {@link #clearHandlers()} must be called on server stop to avoid
+ * pinning closed worlds across singleplayer sessions.
  */
 public class FerriteRedstoneController extends DefaultRedstoneWireEvaluator {
 
-	/** One handler per world. Weak keys so unloaded worlds don't leak. */
-	private final Map<ServerLevel, WireHandler> handlers = new WeakHashMap<>();
+	// Weak set of live controller instances so clearHandlers() reaches the
+	// vanilla RedstoneWireBlock and any subclassed wire blocks without pinning them.
+	private static final Set<FerriteRedstoneController> INSTANCES =
+			Collections.newSetFromMap(new WeakHashMap<>());
+
+	private final Map<ServerLevel, WireHandler> handlers = new ConcurrentHashMap<>();
 
 	public FerriteRedstoneController(RedstoneWireBlock wire) {
 		super(wire);
+		synchronized (INSTANCES) {
+			INSTANCES.add(this);
+		}
+	}
+
+	/** Server stopped: drop all per-level WireHandlers so closed worlds can be GC'd. */
+	public static void clearHandlers() {
+		synchronized (INSTANCES) {
+			for (FerriteRedstoneController controller : INSTANCES) {
+				controller.handlers.clear();
+			}
+		}
 	}
 
 	@Override
@@ -52,7 +72,10 @@ public class FerriteRedstoneController extends DefaultRedstoneWireEvaluator {
 			return;
 		}
 
-		WireHandler handler = handlers.computeIfAbsent(serverWorld, WireHandler::new);
+		WireHandler handler = handlers.get(serverWorld);
+		if (handler == null) {
+			handler = handlers.computeIfAbsent(serverWorld, WireHandler::new);
+		}
 
 		// Three-way dispatch matching AC's entry points:
 		//   blockAdded == true       → wire was placed

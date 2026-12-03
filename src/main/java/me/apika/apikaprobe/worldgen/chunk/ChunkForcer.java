@@ -176,4 +176,10 @@ public final class ChunkForcer {
 		completed.set(0);
 		errored.set(0);
 	}
+
+	/** Server stopped: clear orphaned inflight entries so they do not count against the next world's cap. */
+	public static void onServerStopped() {
+		inflight.clear();
+		autoActive = false;
+	}
 }

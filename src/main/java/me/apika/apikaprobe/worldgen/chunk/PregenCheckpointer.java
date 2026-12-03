@@ -7,8 +7,9 @@ package me.apika.apikaprobe.worldgen.chunk;
  * call from a non-server-thread.
  */
 public interface PregenCheckpointer {
-	/** Persist the current iterator state so a subsequent restart can
-	 *  resume from this position. May be called many times during a run. */
+	/** Persist the current iterator state so a subsequent restart knows the
+	 *  run is unfinished and how far it got. May be called many times
+	 *  during a run. */
 	void onCheckpoint(ConcentricChunkIterator.State state);
 
 	/** Final call. {@code completedNormally=true} means full radius

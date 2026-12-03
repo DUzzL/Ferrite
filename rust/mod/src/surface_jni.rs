@@ -49,82 +49,72 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_evaluateSurfaceRule<'
     factory_seeds_buf: JByteBuffer<'local>,
     factory_seed_count: jint,
 ) -> jint {
-    let bytecode = match get_byte_slice(&env, &bytecode_buf, bytecode_len) {
-        Some(s) => s,
-        None => return RESULT_NULL,
-    };
+    crate::jni_guard::guard(RESULT_NULL, || {
+        let bytecode = match get_byte_slice(&env, &bytecode_buf, bytecode_len.max(0) as usize) {
+            Some(s) => s,
+            None => return RESULT_NULL,
+        };
 
-    // biome_bits is optional — if Java passes a 0-length buffer or a
-    // null slice we run with biome_match_bits=None (binary-search fallback,
-    // which is itself a no-op for an empty biome_set_table — bytecode
-    // OP_BIOME would always evaluate false). Either way, never crash.
-    let biome_bits = if biome_bits_len > 0 {
-        get_byte_slice(&env, &biome_bits_buf, biome_bits_len)
-    } else {
-        None
-    };
+        // biome_bits is optional — if Java passes a 0-length buffer or a
+        // null slice we run with biome_match_bits=None (binary-search fallback,
+        // which is itself a no-op for an empty biome_set_table — bytecode
+        // OP_BIOME would always evaluate false). Either way, never crash.
+        let biome_bits = if biome_bits_len > 0 {
+            get_byte_slice(&env, &biome_bits_buf, biome_bits_len as usize)
+        } else {
+            None
+        };
 
-    // Noise values: f64 little-endian. Pull as a byte slice and re-view.
-    let noise_byte_count = (noise_count.max(0) as usize) * 8;
-    let noise_values: &[f64] = if noise_byte_count == 0 {
-        &[]
-    } else {
-        match get_byte_slice(&env, &noise_buf, noise_byte_count as jint) {
-            Some(bytes) => unsafe {
-                // x86_64/aarch64 are little-endian — direct cast is correct.
-                // If we ever target a big-endian platform, byte-swap here.
-                slice::from_raw_parts(bytes.as_ptr() as *const f64, noise_count.max(0) as usize)
-            },
-            None => &[],
+        // Noise values: f64 little-endian.
+        let noise_n = noise_count.max(0) as usize;
+        let noise_values: &[f64] = if noise_n == 0 {
+            &[]
+        } else {
+            get_f64_slice(&env, &noise_buf, noise_n).unwrap_or(&[])
+        };
+
+        // Random factory seeds: 2 i64 per factory (seed_lo, seed_hi).
+        // Optional — when 0-count, OP_VERT_GRADIENT falls back to midpoint.
+        let factory_n = factory_seed_count.max(0) as usize;
+        let factory_seeds: &[i64] = if factory_n == 0 {
+            &[]
+        } else {
+            factory_n
+                .checked_mul(2)
+                .and_then(|n_i64| get_i64_slice(&env, &factory_seeds_buf, n_i64))
+                .unwrap_or(&[])
+        };
+
+        let tree = CompiledTree {
+            bytecode,
+            // Empty inline biome_set_table — JNI path uses biome_match_bits.
+            biome_set_table: &[],
+            blockstate_count: u32::MAX,
+            random_factory_seeds: if factory_seeds.is_empty() { None } else { Some(factory_seeds) },
+        };
+
+        let ctx = ColumnContext {
+            biome_id: 0, // unused on JNI path; biome match comes from bits
+            block_x,
+            block_y,
+            block_z,
+            run_depth,
+            stone_depth_above,
+            stone_depth_below,
+            fluid_height,
+            is_cold: is_cold != 0,
+            is_steep: is_steep != 0,
+            surface_height,
+            secondary_depth,
+            noise_values,
+            biome_match_bits: biome_bits,
+        };
+
+        match evaluate(&tree, &ctx) {
+            Some(id) if (id as i64) <= jint::MAX as i64 => id as jint,
+            _ => RESULT_NULL,
         }
-    };
-
-    // Random factory seeds: 2 i64 per factory (seed_lo, seed_hi).
-    // Optional — when 0-count, OP_VERT_GRADIENT falls back to midpoint.
-    let factory_byte_count = (factory_seed_count.max(0) as usize) * 16;
-    let factory_seeds: &[i64] = if factory_byte_count == 0 {
-        &[]
-    } else {
-        match get_byte_slice(&env, &factory_seeds_buf, factory_byte_count as jint) {
-            Some(bytes) => unsafe {
-                slice::from_raw_parts(
-                    bytes.as_ptr() as *const i64,
-                    (factory_seed_count.max(0) as usize) * 2,
-                )
-            },
-            None => &[],
-        }
-    };
-
-    let tree = CompiledTree {
-        bytecode,
-        // Empty inline biome_set_table — JNI path uses biome_match_bits.
-        biome_set_table: &[],
-        blockstate_count: u32::MAX,
-        random_factory_seeds: if factory_seeds.is_empty() { None } else { Some(factory_seeds) },
-    };
-
-    let ctx = ColumnContext {
-        biome_id: 0, // unused on JNI path; biome match comes from bits
-        block_x,
-        block_y,
-        block_z,
-        run_depth,
-        stone_depth_above,
-        stone_depth_below,
-        fluid_height,
-        is_cold: is_cold != 0,
-        is_steep: is_steep != 0,
-        surface_height,
-        secondary_depth,
-        noise_values,
-        biome_match_bits: biome_bits,
-    };
-
-    match evaluate(&tree, &ctx) {
-        Some(id) if (id as i64) <= jint::MAX as i64 => id as jint,
-        _ => RESULT_NULL,
-    }
+    })
 }
 
 /// Batch entry: evaluates `column_count` columns in parallel via Rayon.
@@ -175,151 +165,181 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_evaluateSurfaceRuleBa
     results_buf: JByteBuffer<'local>,
     column_count: jint,
 ) {
-    let n = column_count.max(0) as usize;
-    if n == 0 {
-        return;
-    }
-
-    let bsc = biome_set_count.max(0) as usize;
-    let ncc = noise_channel_count.max(0) as usize;
-
-    // Resolve all input buffers. Any failure → fill results with -1
-    // and bail (Java falls back to vanilla for this chunk).
-    let bytecode = match get_byte_slice(&env, &bytecode_buf, bytecode_len) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let biome_bits = match get_byte_slice(&env, &biome_match_bits_buf, (bsc * n) as jint) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let block_ys = match get_i32_slice(&env, &block_ys_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let run_depths = match get_i32_slice(&env, &run_depths_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let stone_above = match get_i32_slice(&env, &stone_above_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let stone_below = match get_i32_slice(&env, &stone_below_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let fluid_heights = match get_i32_slice(&env, &fluid_heights_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let surface_heights = match get_i32_slice(&env, &surface_heights_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let flags = match get_byte_slice(&env, &flags_buf, n as jint) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let secondary_depths = match get_f64_slice(&env, &secondary_depths_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let noise_values = if ncc == 0 {
-        &[][..]
-    } else {
-        match get_f64_slice(&env, &noise_values_buf, n * ncc) {
-            Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
+    crate::jni_guard::guard((), || {
+        let n = column_count.max(0) as usize;
+        if n == 0 {
+            return;
         }
-    };
-    let xs = match get_i32_slice(&env, &xs_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
-    let zs = match get_i32_slice(&env, &zs_buf, n) {
-        Some(s) => s, None => return fill_results_null(&env, &results_buf, n),
-    };
 
-    // Random factory seeds — same layout as per-call. Optional.
-    let factory_byte_count = (factory_seed_count.max(0) as usize) * 16;
-    let factory_seeds: &[i64] = if factory_byte_count == 0 {
-        &[]
-    } else {
-        match get_byte_slice(&env, &factory_seeds_buf, factory_byte_count as jint) {
-            Some(bytes) => unsafe {
-                slice::from_raw_parts(
-                    bytes.as_ptr() as *const i64,
-                    (factory_seed_count.max(0) as usize) * 2,
-                )
-            },
-            None => &[],
+        // Resolve output buffer first so any input failure or caught panic can
+        // fill every result with RESULT_NULL instead of leaving stale data.
+        // SAFETY: only reference taken over results_buf in this call.
+        let results = match unsafe { get_i32_slice_mut(&env, &results_buf, n) } {
+            Some(s) => s,
+            None => return,
+        };
+
+        let ok = crate::jni_guard::guard(false, || {
+            let bsc = biome_set_count.max(0) as usize;
+            let ncc = noise_channel_count.max(0) as usize;
+
+            let Some(bytecode) = get_byte_slice(&env, &bytecode_buf, bytecode_len.max(0) as usize) else {
+                return false;
+            };
+            let Some(biome_bits_len) = bsc.checked_mul(n) else {
+                return false;
+            };
+            let Some(biome_bits) = get_byte_slice(&env, &biome_match_bits_buf, biome_bits_len) else {
+                return false;
+            };
+            let Some(block_ys) = get_i32_slice(&env, &block_ys_buf, n) else {
+                return false;
+            };
+            let Some(run_depths) = get_i32_slice(&env, &run_depths_buf, n) else {
+                return false;
+            };
+            let Some(stone_above) = get_i32_slice(&env, &stone_above_buf, n) else {
+                return false;
+            };
+            let Some(stone_below) = get_i32_slice(&env, &stone_below_buf, n) else {
+                return false;
+            };
+            let Some(fluid_heights) = get_i32_slice(&env, &fluid_heights_buf, n) else {
+                return false;
+            };
+            let Some(surface_heights) = get_i32_slice(&env, &surface_heights_buf, n) else {
+                return false;
+            };
+            let Some(flags) = get_byte_slice(&env, &flags_buf, n) else {
+                return false;
+            };
+            let Some(secondary_depths) = get_f64_slice(&env, &secondary_depths_buf, n) else {
+                return false;
+            };
+            let noise_values = if ncc == 0 {
+                &[][..]
+            } else {
+                let Some(noise_total) = n.checked_mul(ncc) else {
+                    return false;
+                };
+                match get_f64_slice(&env, &noise_values_buf, noise_total) {
+                    Some(s) => s,
+                    None => return false,
+                }
+            };
+            let Some(xs) = get_i32_slice(&env, &xs_buf, n) else {
+                return false;
+            };
+            let Some(zs) = get_i32_slice(&env, &zs_buf, n) else {
+                return false;
+            };
+
+            // Random factory seeds — same layout as per-call. Optional.
+            let factory_n = factory_seed_count.max(0) as usize;
+            let factory_seeds: &[i64] = if factory_n == 0 {
+                &[]
+            } else {
+                factory_n
+                    .checked_mul(2)
+                    .and_then(|n_i64| get_i64_slice(&env, &factory_seeds_buf, n_i64))
+                    .unwrap_or(&[])
+            };
+
+            let tree = CompiledTree {
+                bytecode,
+                biome_set_table: &[],
+                blockstate_count: u32::MAX,
+                random_factory_seeds: if factory_seeds.is_empty() { None } else { Some(factory_seeds) },
+            };
+
+            // Per-column eval, parallelised across columns. Each closure reads
+            // its column's slice from each parallel array; no allocations inside.
+            crate::engine::ensure_pool();
+            results.par_iter_mut().enumerate().for_each(|(col, out)| {
+                let bits_start = col * bsc;
+                let noise_start = col * ncc;
+                let ctx = ColumnContext {
+                    biome_id: 0,
+                    block_x: xs[col],
+                    block_y: block_ys[col],
+                    block_z: zs[col],
+                    run_depth: run_depths[col],
+                    stone_depth_above: stone_above[col],
+                    stone_depth_below: stone_below[col],
+                    fluid_height: fluid_heights[col],
+                    is_cold: (flags[col] & 0x01) != 0,
+                    is_steep: (flags[col] & 0x02) != 0,
+                    surface_height: surface_heights[col],
+                    secondary_depth: secondary_depths[col],
+                    noise_values: if ncc == 0 { &[] } else { &noise_values[noise_start..noise_start + ncc] },
+                    biome_match_bits: if bsc == 0 { None } else { Some(&biome_bits[bits_start..bits_start + bsc]) },
+                };
+                *out = match evaluate(&tree, &ctx) {
+                    Some(id) if (id as i64) <= jint::MAX as i64 => id as jint,
+                    _ => RESULT_NULL,
+                };
+            });
+            true
+        });
+
+        if !ok {
+            fill_results_null(results);
         }
-    };
-
-    // SAFETY: only reference taken over results_buf in this call.
-    let results = match unsafe { get_i32_slice_mut(&env, &results_buf, n) } {
-        Some(s) => s, None => return,
-    };
-
-    let tree = CompiledTree {
-        bytecode,
-        biome_set_table: &[],
-        blockstate_count: u32::MAX,
-        random_factory_seeds: if factory_seeds.is_empty() { None } else { Some(factory_seeds) },
-    };
-
-    // Per-column eval, parallelised across columns. Each closure reads
-    // its column's slice from each parallel array; no allocations inside.
-    crate::engine::ensure_pool();
-    results.par_iter_mut().enumerate().for_each(|(col, out)| {
-        let bits_start = col * bsc;
-        let noise_start = col * ncc;
-        let ctx = ColumnContext {
-            biome_id: 0,
-            block_x: xs[col],
-            block_y: block_ys[col],
-            block_z: zs[col],
-            run_depth: run_depths[col],
-            stone_depth_above: stone_above[col],
-            stone_depth_below: stone_below[col],
-            fluid_height: fluid_heights[col],
-            is_cold: (flags[col] & 0x01) != 0,
-            is_steep: (flags[col] & 0x02) != 0,
-            surface_height: surface_heights[col],
-            secondary_depth: secondary_depths[col],
-            noise_values: if ncc == 0 { &[] } else { &noise_values[noise_start..noise_start + ncc] },
-            biome_match_bits: if bsc == 0 { None } else { Some(&biome_bits[bits_start..bits_start + bsc]) },
-        };
-        *out = match evaluate(&tree, &ctx) {
-            Some(id) if (id as i64) <= jint::MAX as i64 => id as jint,
-            _ => RESULT_NULL,
-        };
     });
 }
 
-fn fill_results_null<'env>(env: &JNIEnv<'env>, buf: &JByteBuffer<'env>, count: usize) {
-    // SAFETY: only reference taken over buf in this call.
-    if let Some(results) = unsafe { get_i32_slice_mut(env, buf, count) } {
-        for r in results.iter_mut() {
-            *r = RESULT_NULL;
-        }
+fn fill_results_null(results: &mut [jint]) {
+    for r in results.iter_mut() {
+        *r = RESULT_NULL;
     }
+}
+
+/// Validates byte length and pointer alignment for a slice of `count` `T`s
+/// backed by a direct buffer at `addr` with capacity `cap` bytes.
+fn checked_typed_byte_len<T>(addr: usize, cap: usize, count: usize) -> Option<usize> {
+    let byte_len = count.checked_mul(std::mem::size_of::<T>())?;
+    if addr == 0 || cap < byte_len {
+        return None;
+    }
+    if !addr.is_multiple_of(std::mem::align_of::<T>()) {
+        return None;
+    }
+    Some(byte_len)
 }
 
 fn get_i32_slice<'a, 'env>(env: &JNIEnv<'env>, buf: &'a JByteBuffer<'env>, count: usize) -> Option<&'a [jint]> {
-    let bytes = get_byte_slice(env, buf, (count * 4) as jint)?;
-    Some(unsafe { slice::from_raw_parts(bytes.as_ptr() as *const jint, count) })
+    let ptr = env.get_direct_buffer_address(buf).ok()?;
+    let cap = env.get_direct_buffer_capacity(buf).ok()?;
+    checked_typed_byte_len::<jint>(ptr as usize, cap, count)?;
+    Some(unsafe { slice::from_raw_parts(ptr as *const jint, count) })
 }
 
 /// # Safety
-/// `buf` must be a direct ByteBuffer (JVM-allocated, so 4-byte aligned for
-/// jint) and no other reference into `buf` may be alive for the returned
-/// slice's lifetime. Capacity is checked here. Every JNI entry point in this
-/// file takes at most one slice over `results_buf` per call, which upholds
-/// the no-alias rule; a second call on the same buffer would be UB.
+/// `buf` must be a direct ByteBuffer and no other reference into `buf` may be
+/// alive for the returned slice's lifetime. Capacity and alignment are checked
+/// here. Every JNI entry point in this file takes at most one slice over
+/// `results_buf` per call, which upholds the no-alias rule; a second call on
+/// the same buffer would be UB.
 #[allow(clippy::mut_from_ref)]
 unsafe fn get_i32_slice_mut<'a, 'env>(env: &JNIEnv<'env>, buf: &'a JByteBuffer<'env>, count: usize) -> Option<&'a mut [jint]> {
-    let len = count * 4;
     let ptr = env.get_direct_buffer_address(buf).ok()?;
     let cap = env.get_direct_buffer_capacity(buf).ok()?;
-    if cap < len {
-        return None;
-    }
+    checked_typed_byte_len::<jint>(ptr as usize, cap, count)?;
     Some(unsafe { slice::from_raw_parts_mut(ptr as *mut jint, count) })
 }
 
 fn get_f64_slice<'a, 'env>(env: &JNIEnv<'env>, buf: &'a JByteBuffer<'env>, count: usize) -> Option<&'a [f64]> {
-    let bytes = get_byte_slice(env, buf, (count * 8) as jint)?;
-    Some(unsafe { slice::from_raw_parts(bytes.as_ptr() as *const f64, count) })
+    let ptr = env.get_direct_buffer_address(buf).ok()?;
+    let cap = env.get_direct_buffer_capacity(buf).ok()?;
+    checked_typed_byte_len::<f64>(ptr as usize, cap, count)?;
+    Some(unsafe { slice::from_raw_parts(ptr as *const f64, count) })
+}
+
+fn get_i64_slice<'a, 'env>(env: &JNIEnv<'env>, buf: &'a JByteBuffer<'env>, count: usize) -> Option<&'a [i64]> {
+    let ptr = env.get_direct_buffer_address(buf).ok()?;
+    let cap = env.get_direct_buffer_capacity(buf).ok()?;
+    checked_typed_byte_len::<i64>(ptr as usize, cap, count)?;
+    Some(unsafe { slice::from_raw_parts(ptr as *const i64, count) })
 }
 
 /// Resolve a direct ByteBuffer to a byte slice of the requested length.
@@ -328,13 +348,29 @@ fn get_f64_slice<'a, 'env>(env: &JNIEnv<'env>, buf: &'a JByteBuffer<'env>, count
 fn get_byte_slice<'a, 'env>(
     env: &JNIEnv<'env>,
     buf: &'a JByteBuffer<'env>,
-    expected_len: jint,
+    expected_len: usize,
 ) -> Option<&'a [u8]> {
-    let len = expected_len.max(0) as usize;
     let ptr = env.get_direct_buffer_address(buf).ok()?;
     let cap = env.get_direct_buffer_capacity(buf).ok()?;
-    if cap < len {
-        return None;
-    }
+    let len = checked_typed_byte_len::<u8>(ptr as usize, cap, expected_len)?;
     Some(unsafe { slice::from_raw_parts(ptr, len) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_typed_byte_len_rejects_i32_wrap_overflow_and_misalignment() {
+        let aligned = 0x1000usize;
+        // Previously `(count * 4) as jint` wrapped negative and clamped to 0.
+        let wrapping_count = (i32::MAX as usize) / 4 + 1;
+        assert_eq!(checked_typed_byte_len::<i32>(aligned, 64, wrapping_count), None);
+        // Arithmetic overflow in usize.
+        assert_eq!(checked_typed_byte_len::<i32>(aligned, usize::MAX, usize::MAX / 2), None);
+        // Valid count and alignment succeeds.
+        assert_eq!(checked_typed_byte_len::<i32>(aligned, 64, 16), Some(64));
+        // Odd address fails 4-byte alignment check.
+        assert_eq!(checked_typed_byte_len::<i32>(aligned + 1, 64, 1), None);
+    }
 }

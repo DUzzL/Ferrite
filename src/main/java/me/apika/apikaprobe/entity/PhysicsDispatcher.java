@@ -71,7 +71,9 @@ public final class PhysicsDispatcher {
 
 	private static long currentlyLoadedBucketKey = BUCKET_KEY_NONE;
 	private static int  currentlyLoadedTickId   = 0;
-	private static ServerLevel currentWorld     = null;
+	// Written by the server thread each tick; also read by the client thread
+	// in singleplayer (see ownsMove).
+	private static volatile ServerLevel currentWorld = null;
 
 	// --- Diagnostics --------------------------------------------------------
 	private static final Logger LOGGER = LoggerFactory.getLogger("ferrite");
@@ -146,7 +148,7 @@ public final class PhysicsDispatcher {
 			// Shadow-run Rust if eligible. Unaffected by ENABLED — parity
 			// validation happens with ENABLED=false so the live world stays
 			// on vanilla while we collect the dataset.
-			if (RustBridge.NATIVE_AVAILABLE && currentWorld != null) {
+			if (RustBridge.NATIVE_AVAILABLE && ownsMove(self)) {
 				Vec3 rustResult = runRust(self, motion);
 				if (rustResult != null) {
 					PhysicsOracle.record(self, motion, vanillaResult, rustResult);
@@ -156,7 +158,7 @@ public final class PhysicsDispatcher {
 			return vanillaResult;
 		}
 
-		if (!ENABLED || !RustBridge.NATIVE_AVAILABLE || currentWorld == null) {
+		if (!ENABLED || !RustBridge.NATIVE_AVAILABLE || !ownsMove(self)) {
 			return ((EntityAdjustInvoker) self).ferrite$invokeAdjust(motion);
 		}
 
@@ -224,6 +226,24 @@ public final class PhysicsDispatcher {
 	// =========================================================================
 	// Internals
 	// =========================================================================
+
+	/**
+	 * The buckets and scratch buffers belong to the level whose entity tick
+	 * is running on the server thread. Entity.move also runs on the client
+	 * thread in singleplayer and for entities of other levels; those moves
+	 * must go to vanilla.
+	 */
+	private static boolean ownsMove(Entity self) {
+		ServerLevel world = currentWorld;
+		return world != null && self.level() == world && world.getServer().isSameThread();
+	}
+
+	/** Drops every reference to the stopped server's levels and entities. */
+	public static void onServerStopped() {
+		releaseBuckets();
+		currentlyLoadedBucketKey = BUCKET_KEY_NONE;
+		currentWorld = null;
+	}
 
 	private static long chunkKey(Entity e) {
 		int cx = ((int) Math.floor(e.getX())) >> 4;

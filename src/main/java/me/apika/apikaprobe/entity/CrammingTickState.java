@@ -17,5 +17,10 @@ final class CrammingTickState<T> {
 		return snapshot != null && snapshot.world() == world && snapshot.tick() == tick;
 	}
 
+	/** Forgets the last completed tick, and with it the reference to its world. */
+	void clear() {
+		completed = null;
+	}
+
 	private record CompletedTick<T>(T world, long tick) {}
 }

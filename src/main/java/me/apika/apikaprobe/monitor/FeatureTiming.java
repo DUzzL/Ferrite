@@ -35,7 +35,9 @@ public final class FeatureTiming {
 
 	public static void end(PlacedFeature feature, boolean placed) {
 		if (!ENABLED) return;
-		long start = START.get()[0];
+		long[] slot = START.get();
+		long start = slot[0];
+		slot[0] = 0L;
 		if (start == 0) return;
 		Row row = byFeature.computeIfAbsent(feature, k -> new Row());
 		row.stats.record(System.nanoTime() - start);

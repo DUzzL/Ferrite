@@ -12,6 +12,7 @@ use rosttasse::jni::objects::{JByteBuffer, JClass};
 use rosttasse::jni::sys::{jboolean, jbyte, jint, jlong};
 use rosttasse::JNIEnv;
 
+use crate::jni_guard::guard;
 use crate::nav_cache;
 use crate::nav_cache_storage::{self, SectionId};
 
@@ -26,7 +27,9 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navOnBlockChanged<'lo
     new_kind: jbyte,
     new_open: jint,
 ) {
-    nav_cache::on_block_changed(x, y, z, old_kind as u8, new_kind as u8, new_open);
+    guard((), || {
+        nav_cache::on_block_changed(x, y, z, old_kind as u8, new_kind as u8, new_open);
+    });
 }
 
 /// Fill one 16×16×16 section from a direct ByteBuffer of 4-byte cells.
@@ -40,11 +43,13 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navFillSection<'local
     chunk_z: jint,
     cell_data: JByteBuffer<'local>,
 ) {
-    let Some(ptr) = env.get_direct_buffer_address(&cell_data).ok() else { return };
-    let Some(cap) = env.get_direct_buffer_capacity(&cell_data).ok() else { return };
-    let raw = unsafe { slice::from_raw_parts(ptr, cap) };
-    let id = SectionId { chunk_x, section_y, chunk_z };
-    nav_cache_storage::fill_section(id, raw);
+    guard((), || {
+        let Some(ptr) = env.get_direct_buffer_address(&cell_data).ok() else { return };
+        let Some(cap) = env.get_direct_buffer_capacity(&cell_data).ok() else { return };
+        let raw = unsafe { slice::from_raw_parts(ptr, cap) };
+        let id = SectionId { chunk_x, section_y, chunk_z };
+        nav_cache_storage::fill_section(id, raw);
+    });
 }
 
 /// Evict one section. Pairs with the Java-side key eviction so the Rust
@@ -57,8 +62,10 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navEvictSection<'loca
     section_y: jint,
     chunk_z: jint,
 ) {
-    let id = SectionId { chunk_x, section_y, chunk_z };
-    nav_cache_storage::evict_section(id);
+    guard((), || {
+        let id = SectionId { chunk_x, section_y, chunk_z };
+        nav_cache_storage::evict_section(id);
+    });
 }
 
 /// Drop the whole cache (server stopped / world quit).
@@ -67,7 +74,9 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navClearAll<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) {
-    nav_cache_storage::clear_all();
+    guard((), || {
+        nav_cache_storage::clear_all();
+    });
 }
 
 #[no_mangle]
@@ -78,8 +87,10 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navIsSectionCached<'l
     section_y: jint,
     chunk_z: jint,
 ) -> jboolean {
-    let id = SectionId { chunk_x, section_y, chunk_z };
-    nav_cache_storage::is_section_cached(id) as jboolean
+    guard(0, || {
+        let id = SectionId { chunk_x, section_y, chunk_z };
+        nav_cache_storage::is_section_cached(id) as jboolean
+    })
 }
 
 /// Returns the block_kind byte for a world position, or -1 if uncached.
@@ -91,11 +102,13 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navGetCellKind<'local
     y: jint,
     z: jint,
 ) -> jbyte {
-    let id = SectionId::from_block_pos(x, y, z);
-    let idx = nav_cache_storage::cell_index(x, y, z);
-    nav_cache_storage::get_cell(id, idx)
-        .map(|c| c.block_kind as jbyte)
-        .unwrap_or(-1)
+    guard(-1, || {
+        let id = SectionId::from_block_pos(x, y, z);
+        let idx = nav_cache_storage::cell_index(x, y, z);
+        nav_cache_storage::get_cell(id, idx)
+            .map(|c| c.block_kind as jbyte)
+            .unwrap_or(-1)
+    })
 }
 
 #[no_mangle]
@@ -106,5 +119,7 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_navUpdateDoorState<'l
     cell_idx: jint,
     is_open: jboolean,
 ) {
-    nav_cache::update_door_state(section_id, cell_idx, is_open != 0);
+    guard((), || {
+        nav_cache::update_door_state(section_id, cell_idx, is_open != 0);
+    });
 }

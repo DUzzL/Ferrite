@@ -16,6 +16,10 @@ use rosttasse::JNIEnv;
 
 use crate::redstone_ac::{compute_wire_power_ac, RedstoneAcNode, RedstoneAcResult};
 
+/// Returned instead of a delta count when the batch could not be computed
+/// (bad buffers or a caught panic). Zero would tell Java "no wire changed".
+const FAILED: jint = -1;
+
 #[no_mangle]
 pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_computeRedstoneAc<'local>(
     env: JNIEnv<'local>,
@@ -24,36 +28,38 @@ pub extern "system" fn Java_me_apika_apikaprobe_RustBridge_computeRedstoneAc<'lo
     results_buf: JByteBuffer<'local>,
     node_count: jint,
 ) -> jint {
-    let count = node_count.max(0) as usize;
-    if count == 0 {
-        return 0;
-    }
+    crate::jni_guard::guard(FAILED, || {
+        let count = node_count.max(0) as usize;
+        if count == 0 {
+            return 0;
+        }
 
-    // Buffer resolution must never panic across the JNI boundary. Any
-    // failure here returns 0 deltas so Java applies nothing this tick.
-    let Some(req_ptr) = env.get_direct_buffer_address(&requests_buf).ok() else {
-        return 0;
-    };
-    let Some(req_cap) = env.get_direct_buffer_capacity(&requests_buf).ok() else {
-        return 0;
-    };
-    let Some(res_ptr) = env.get_direct_buffer_address(&results_buf).ok() else {
-        return 0;
-    };
-    let Some(res_cap) = env.get_direct_buffer_capacity(&results_buf).ok() else {
-        return 0;
-    };
+        // Buffer resolution must never panic across the JNI boundary. Any
+        // failure here reports FAILED so Java computes the network itself.
+        let Some(req_ptr) = env.get_direct_buffer_address(&requests_buf).ok() else {
+            return FAILED;
+        };
+        let Some(req_cap) = env.get_direct_buffer_capacity(&requests_buf).ok() else {
+            return FAILED;
+        };
+        let Some(res_ptr) = env.get_direct_buffer_address(&results_buf).ok() else {
+            return FAILED;
+        };
+        let Some(res_cap) = env.get_direct_buffer_capacity(&results_buf).ok() else {
+            return FAILED;
+        };
 
-    let request_bytes = count * std::mem::size_of::<RedstoneAcNode>();
-    let result_bytes = count * std::mem::size_of::<RedstoneAcResult>();
-    if req_cap < request_bytes || res_cap < result_bytes {
-        return 0;
-    }
+        let request_bytes = count * std::mem::size_of::<RedstoneAcNode>();
+        let result_bytes = count * std::mem::size_of::<RedstoneAcResult>();
+        if req_cap < request_bytes || res_cap < result_bytes {
+            return FAILED;
+        }
 
-    let requests: &[RedstoneAcNode] =
-        unsafe { slice::from_raw_parts(req_ptr as *const RedstoneAcNode, count) };
-    let results: &mut [RedstoneAcResult] =
-        unsafe { slice::from_raw_parts_mut(res_ptr as *mut RedstoneAcResult, count) };
+        let requests: &[RedstoneAcNode] =
+            unsafe { slice::from_raw_parts(req_ptr as *const RedstoneAcNode, count) };
+        let results: &mut [RedstoneAcResult] =
+            unsafe { slice::from_raw_parts_mut(res_ptr as *mut RedstoneAcResult, count) };
 
-    compute_wire_power_ac(requests, results) as jint
+        compute_wire_power_ac(requests, results) as jint
+    })
 }
