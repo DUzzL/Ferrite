@@ -27,6 +27,7 @@ marks pre-release research builds.
 - **The jar carries `LICENSES.md`** (third-party notices); the sources jar no longer carries the compiled natives.
 - **Local builds on Intel Macs** build the x86_64 library instead of the arm64 one.
 - **Tests run under Fabric Loader.** One test loads every server-side mixin target, so a mixin that no longer applies fails the build. Another loads the native library and sends a cramming batch across JNI.
+- **In-game tests.** `./gradlew runGameTest` starts a headless server and runs cramming, entity query, furnace and redstone scenarios against vanilla in a real level; `./gradlew build` runs them too. They live in `src/gametest` and are not part of the jar.
 
 ## [0.7.5-alpha] - 2026-10-23
 

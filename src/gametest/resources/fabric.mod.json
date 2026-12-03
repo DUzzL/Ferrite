@@ -7,7 +7,12 @@
 	"license": "MIT",
 	"environment": "*",
 	"entrypoints": {
-		"fabric-gametest": []
+		"fabric-gametest": [
+			"me.apika.apikaprobe.gametest.CrammingGameTest",
+			"me.apika.apikaprobe.gametest.EntityQueryGameTest",
+			"me.apika.apikaprobe.gametest.RedstoneFallbackGameTest",
+			"me.apika.apikaprobe.gametest.FurnaceGateGameTest"
+		]
 	},
 	"depends": {
 		"ferrite": "*",
