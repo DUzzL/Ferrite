@@ -1,13 +1,16 @@
 package me.apika.apikaprobe.worldgen.chunk;
 
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 
 import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -29,7 +32,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>An optional {@link PregenCheckpointer} is invoked every
  * {@value #CHECKPOINT_INTERVAL} submissions and once at the end (with
  * {@code completedNormally} reflecting cancel vs full completion). The
- * lifecycle uses this to persist a resume snapshot.
+ * lifecycle uses this to persist a resume snapshot. A finished chunk is in
+ * memory, not on disk, so the snapshot marks a run as unfinished and shows
+ * how far it got; a resumed run starts at the centre again and skips what
+ * is saved.
  */
 public final class PregenDriver {
 	// Runtime-tunable via /ferrite pregen inflight <n>, boot-settable via
@@ -77,9 +83,6 @@ public final class PregenDriver {
 		this.progress = progress;
 		this.checkpointer = checkpointer;
 		this.total = iterator.totalChunks();
-		// Resume case: 'done' starts at the iterator's already-emitted
-		// count so progress / ETA reflect overall world progress, not
-		// just this resume session.
 		this.done.set(iterator.snapshot().emitted());
 	}
 
@@ -98,15 +101,6 @@ public final class PregenDriver {
 			int radius, PregenProgressListener progress, PregenCheckpointer checkpointer) {
 		ConcentricChunkIterator iter = new ConcentricChunkIterator(centerX, centerZ, radius);
 		return start(new PregenDriver(world, centerX, centerZ, radius, iter, progress, checkpointer));
-	}
-
-	public static CompletableFuture<Void> runFromSnapshot(ServerLevel world,
-			PregenSnapshot snap, PregenProgressListener progress,
-			PregenCheckpointer checkpointer) {
-		ConcentricChunkIterator iter = new ConcentricChunkIterator(
-				snap.centerX(), snap.centerZ(), snap.radius(), snap.iteratorState());
-		return start(new PregenDriver(world, snap.centerX(), snap.centerZ(),
-				snap.radius(), iter, progress, checkpointer));
 	}
 
 	private static CompletableFuture<Void> start(PregenDriver driver) {
@@ -163,6 +157,35 @@ public final class PregenDriver {
 				}
 			} catch (InterruptedException ignored) {
 				// Re-check stop condition on the next poll.
+			}
+		}
+	}
+
+	// Saves the level on the server thread and waits for it. Returns false when
+	// saving is switched off, the save failed, or the server stopped running
+	// before the save could be confirmed.
+	private boolean saveToDisk() {
+		MinecraftServer server = world.getServer();
+		CompletableFuture<Boolean> saved = CompletableFuture.supplyAsync(() -> {
+			if (world.noSave) {
+				return false;
+			}
+			world.save(null, true, false);
+			return true;
+		}, server);
+		while (true) {
+			try {
+				return saved.get(ACQUIRE_POLL_MS, TimeUnit.MILLISECONDS);
+			} catch (TimeoutException e) {
+				if (!server.isRunning()) {
+					return false;
+				}
+			} catch (InterruptedException ignored) {
+				// Re-check on the next poll.
+			} catch (ExecutionException e) {
+				me.apika.apikaprobe.bridge.ExampleMod.LOGGER.warn(
+						"[pregen] save after the last chunk failed: {}", String.valueOf(e.getCause()));
+				return false;
 			}
 		}
 	}
@@ -246,7 +269,16 @@ public final class PregenDriver {
 				progress.onCancelled(done.get(), total);
 			} else {
 				if (checkpointer != null) {
-					checkpointer.onFinalize(true);
+					// The done marker ends the run for good, and the last chunks
+					// are still in memory. Write it only once they are on disk;
+					// otherwise the run stays unfinished and the next start
+					// walks the square again.
+					if (saveToDisk()) {
+						checkpointer.onFinalize(true);
+					} else {
+						checkpointer.onCheckpoint(iterator.snapshot());
+						checkpointer.onFinalize(false);
+					}
 				}
 				progress.onComplete(total);
 			}

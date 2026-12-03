@@ -16,6 +16,9 @@ import java.util.Properties;
  * NBT would buy us nothing here (no codec dependencies, no schema
  * evolution worth the ceremony).
  *
+ * <p>The iterator state records how far the run got. It does not say which
+ * chunks reached the region files, so a resumed run does not start from it.
+ *
  * <p>On graceful completion the snapshot file is deleted and a sibling
  * {@code ferrite_pregen.done} marker is written; that marker is the
  * "first-launch already happened" signal for the dedicated-server
