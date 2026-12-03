@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "ferrite-gametest",
+	"version": "1.0.0",
+	"name": "Ferrite game tests",
+	"description": "In-game regression tests for Ferrite. Not part of the released jar.",
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"fabric-gametest": []
+	},
+	"depends": {
+		"ferrite": "*",
+		"fabric-gametest-api-v1": "*"
+	},
+	"mixins": [
+		"ferrite-gametest.mixins.json"
+	]
+}

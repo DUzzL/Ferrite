@@ -173,6 +173,29 @@ loom {
 	}
 }
 
+// In-game tests: a second mod in src/gametest that only exists in the dev
+// environment. `runGameTest` starts a headless server, runs every @GameTest
+// and stops; `test` depends on it. The released jar is built from the main
+// and client source sets only.
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "ferrite-gametest"
+		enableGameTests = true
+		enableClientGameTests = false
+		eula = false
+	}
+}
+
+// The game test server writes a JUnit report and checks every sampled entity
+// query against vanilla instead of one in sixteen.
+loom.runs.named("gameTest") {
+	vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.get().asFile}/gametest-report.xml"
+	vmArg "-Dferrite.entityquery.oracle=1"
+	vmArg "-Dferrite.entityquery.colliderskip.oracle=1"
+	vmArg "-Djava.awt.headless=true"
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "net.minecraft:minecraft:${project.minecraft_version}"
