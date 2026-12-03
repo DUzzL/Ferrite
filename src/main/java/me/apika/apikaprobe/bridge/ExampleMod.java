@@ -144,6 +144,7 @@ public class ExampleMod implements ModInitializer {
 			me.apika.apikaprobe.monitor.FeatureTiming.reset();
 			me.apika.apikaprobe.entity.CrammingDispatcher.onServerStopped();
 			me.apika.apikaprobe.entity.PhysicsDispatcher.onServerStopped();
+			EntityQueryMonitor.onServerStopped();
 		});
 		// Nav cache eviction lifecycle. Gate on the raw property, not
 		// WALK_CACHE_ENABLED, so the bridge class (~82 KB eager statics)
