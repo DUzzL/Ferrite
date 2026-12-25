@@ -39,7 +39,12 @@ if (hostOs.isWindows()) {
 		nativeOsDir = 'linux'
 	}
 } else if (hostOs.isMacOsX()) {
-	nativeTarget = 'aarch64-apple-darwin'
+	// Local builds bundle one architecture; CI lipo-merges both into a
+	// universal binary. Build the one this machine can actually load.
+	def hostArch = System.getProperty("os.arch", "").toLowerCase()
+	nativeTarget = (hostArch.contains("aarch64") || hostArch.contains("arm64"))
+		? 'aarch64-apple-darwin'
+		: 'x86_64-apple-darwin'
 	nativeLibName = 'librust_mod.dylib'
 	nativeOsDir = 'macos'
 } else {
@@ -168,6 +173,30 @@ loom {
 	}
 }
 
+// In-game tests: a second mod in src/gametest that only exists in the dev
+// environment. `runGameTest` starts a headless server, runs every @GameTest
+// and stops; `test` depends on it. `runClientGameTest` opens a client window
+// and runs the client tests; nothing depends on it. The released jar is built
+// from the main and client source sets only.
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "ferrite-gametest"
+		enableGameTests = true
+		enableClientGameTests = true
+		eula = false
+	}
+}
+
+// The game test server writes a JUnit report and checks every sampled entity
+// query against vanilla instead of one in sixteen.
+loom.runs.named("gameTest") {
+	vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.get().asFile}/gametest-report.xml"
+	vmArg "-Dferrite.entityquery.oracle=1"
+	vmArg "-Dferrite.entityquery.colliderskip.oracle=1"
+	vmArg "-Djava.awt.headless=true"
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "net.minecraft:minecraft:${project.minecraft_version}"
@@ -178,10 +207,19 @@ dependencies {
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.12.2'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+	// Runs the tests inside Fabric Loader's class loader, so game classes are
+	// loaded with the mixins applied (see MixinApplyTest).
+	testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
 }
 
 tasks.test {
 	useJUnitPlatform()
+	// Loader writes its cache and the mod may write config files: keep both
+	// out of the project directory.
+	def testRunDir = layout.buildDirectory.dir("test-run").get().asFile
+	workingDir = testRunDir
+	doFirst { testRunDir.mkdirs() }
+	systemProperty "fabric.side", "server"
 }
 
 // ---------------------------------------------------------------------------
@@ -190,8 +228,8 @@ tasks.test {
 // The build is host-aware: buildRustLib compiles the native for the current
 // OS and copyRustDll places it into a per-platform subfolder. The jar
 // always ships with at most one native per run (the host's), but CI
-// orchestrates three platform jobs + an assembly job so release jars
-// carry all three — see .github/workflows/build.yml.
+// orchestrates four native jobs + an assembly job so release jars
+// carry all four — see .github/workflows/build.yml.
 //
 // Local devs building on their own machine get a jar with just their
 // native; RustBridge.loadNativeLibrary falls back cleanly on platforms
@@ -201,7 +239,7 @@ tasks.test {
 // path is deterministic regardless of .cargo/config.toml defaults. The
 // jar can be built without the native by skipping buildRustLib+copyRustDll
 // (e.g. `./gradlew build -x buildRustLib -x copyRustDll`) — used by the
-// CI assembly job after downloading pre-built artifacts from the three
+// CI assembly job after downloading pre-built artifacts from the four
 // native-build jobs.
 // ---------------------------------------------------------------------------
 
@@ -233,10 +271,12 @@ processResources {
 // sourcesJar also reads main resources — declare the dependency so Gradle
 // doesn't complain about an implicit task ordering. sourcesJar is created
 // lazily by `java { withSourcesJar() }`, so wire it up in afterEvaluate.
+// The compiled natives staged in main resources are not sources.
 afterEvaluate {
 	def sourcesJar = tasks.findByName('sourcesJar')
 	if (sourcesJar != null) {
 		sourcesJar.dependsOn(tasks.named('copyRustDll'))
+		sourcesJar.exclude('assets/ferrite/natives/**')
 	}
 }
 
@@ -278,6 +318,10 @@ java {
 jar {
 	from("LICENSE") {
 		rename { "${it}_${project.base.archivesName.get()}"}
+	}
+	// Third-party notices (Alternate Current, MIT) have to travel with the binary.
+	from("LICENSES.md") {
+		rename { "LICENSES_${project.base.archivesName.get()}.md" }
 	}
 	manifest {
 		def gitHash = "unknown"

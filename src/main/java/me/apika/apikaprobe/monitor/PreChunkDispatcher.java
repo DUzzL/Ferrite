@@ -12,12 +12,14 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.Registry;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 
 /**
  * Movement-predictive chunk pre-generation.
@@ -53,11 +55,15 @@ public final class PreChunkDispatcher {
 	private static final int MAX_LOOKAHEAD_TICKS = 200;
 	private static final int VIEW_DISTANCE_MARGIN = 16;
 	private static final double MIN_SPEED = 0.05;
+	// Match ChunkForceTrigger.TELEPORT_CUTOFF so portals/teleports do not shoot tickets off in a bogus vector.
+	private static final double TELEPORT_CUTOFF = 16.0;
+
+	private record LastPos(ResourceKey<Level> dimension, double x, double z) {}
 
 	private static TicketType ticketType;
 
-	private static final Long2LongOpenHashMap LAST_SUBMIT = new Long2LongOpenHashMap();
-	private static final HashMap<UUID, double[]> LAST_POS = new HashMap<>();
+	private static final HashMap<ResourceKey<Level>, Long2LongOpenHashMap> LAST_SUBMIT = new HashMap<>();
+	private static final HashMap<UUID, LastPos> LAST_POS = new HashMap<>();
 
 	private PreChunkDispatcher() {}
 
@@ -69,6 +75,12 @@ public final class PreChunkDispatcher {
 		ServerTickEvents.END_SERVER_TICK.register(PreChunkDispatcher::onTick);
 		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
 				LAST_POS.remove(handler.getPlayer().getUUID()));
+	}
+
+	/** Server stopped: drop dedupe ticks and player positions so a fresh world starts clean. */
+	public static void onServerStopped() {
+		LAST_SUBMIT.clear();
+		LAST_POS.clear();
 	}
 
 	static int currentViewDistance(MinecraftServer server) {
@@ -84,46 +96,55 @@ public final class PreChunkDispatcher {
 		PreChunkMonitor.recordViewDistance(viewDistance);
 
 		for (ServerLevel world : server.getAllLevels()) {
+			if (budget <= 0) break;
+			ResourceKey<Level> dim = world.dimension();
+			Long2LongOpenHashMap dimSubmits = null;
 			for (ServerPlayer player : world.players()) {
-				if (budget <= 0) return;
-				ChunkPos target = predict(player, targetBlocks);
+				if (budget <= 0) break;
+				ChunkPos target = predict(world, player, targetBlocks);
 				if (target == null) continue;
 
+				if (dimSubmits == null) {
+					dimSubmits = LAST_SUBMIT.computeIfAbsent(dim, k -> new Long2LongOpenHashMap());
+				}
 				long key = target.pack();
 				// Sentinel 0L is safe: `now` is a server tick count ≥ 0, so
 				// `now - 0 == now`, which exceeds DEDUPE_TICKS once the server
 				// has been running for more than one second. Long.MIN_VALUE
 				// would underflow the subtraction and make the check always
 				// true — blocking every first submission.
-				long last = LAST_SUBMIT.getOrDefault(key, 0L);
+				long last = dimSubmits.getOrDefault(key, 0L);
 				if (last != 0L && now - last < DEDUPE_TICKS) {
 					PreChunkMonitor.onDedupeSkipped();
 					continue;
 				}
-				LAST_SUBMIT.put(key, now);
+				dimSubmits.put(key, now);
 
 				submit(world, target, now);
 				budget--;
 			}
 		}
 
-		if (LAST_SUBMIT.size() > 1024) {
-			LAST_SUBMIT.long2LongEntrySet().removeIf(e -> now - e.getLongValue() > 200L);
+		for (Long2LongOpenHashMap dimSubmits : LAST_SUBMIT.values()) {
+			if (dimSubmits.size() > 1024) {
+				dimSubmits.long2LongEntrySet().removeIf(e -> now - e.getLongValue() > 200L);
+			}
 		}
 	}
 
-	private static ChunkPos predict(ServerPlayer player, double targetBlocks) {
+	private static ChunkPos predict(ServerLevel world, ServerPlayer player, double targetBlocks) {
 		UUID id = player.getUUID();
+		ResourceKey<Level> dim = world.dimension();
 		double cx = player.getX();
 		double cz = player.getZ();
-		double[] last = LAST_POS.put(id, new double[]{cx, cz});
+		LastPos last = LAST_POS.put(id, new LastPos(dim, cx, cz));
 
-		if (last == null) return null;
+		if (last == null || !last.dimension().equals(dim)) return null;
 
-		double dx = cx - last[0];
-		double dz = cz - last[1];
+		double dx = cx - last.x();
+		double dz = cz - last.z();
 		double speed = Math.hypot(dx, dz);
-		if (speed < MIN_SPEED) return null;
+		if (speed < MIN_SPEED || speed > TELEPORT_CUTOFF) return null;
 
 		double lookahead = Math.min(targetBlocks / speed, MAX_LOOKAHEAD_TICKS);
 		double x = cx + dx * lookahead;

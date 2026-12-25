@@ -209,7 +209,7 @@ public final class SurfaceRuleEvaluator {
 					trace.add(String.format("[%04d] OP_SEQUENCE_NEXT end=%d value=%s → %s", opIp, endOff, fmt(valueResult), jumped ? "JUMP" : "fall"));
 				}
 				case RuleBytecode.OP_NOT -> {
-					negateNext = true;
+					negateNext = !negateNext; // nested NOTs are emitted one per level
 					trace.add(String.format("[%04d] OP_NOT (next condition inverted)", opIp));
 				}
 				case RuleBytecode.OP_HOLE -> {
@@ -389,7 +389,7 @@ public final class SurfaceRuleEvaluator {
 					if (valueResult != null) ip = endOff;
 				}
 				case RuleBytecode.OP_NOT -> {
-					negateNext = true;
+					negateNext = !negateNext; // nested NOTs are emitted one per level
 				}
 
 				// Conditions ------------------------------------------------

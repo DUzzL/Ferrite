@@ -1,16 +1,17 @@
 # Cross-platform native build + jar assembly.
 #
-# Four jobs:
-#   build-native-windows — mingw-w64 GCC via setup-msys2, cargo → rust_mod.dll
-#   build-native-linux   — system GCC,                    cargo → librust_mod.so
-#   build-native-macos   — system Clang,                  cargo → librust_mod.dylib
-#   assemble-jar         — downloads all three natives, runs ./gradlew build
-#                          with native tasks skipped (pre-placed artifacts)
+# Five jobs:
+#   build-native-windows       — mingw-w64 GCC via setup-msys2, cargo → rust_mod.dll
+#   build-native-linux         — system GCC,                    cargo → librust_mod.so
+#   build-native-linux-aarch64 — aarch64 cross GCC,             cargo → librust_mod.so
+#   build-native-macos         — system Clang, both slices,     lipo  → librust_mod.dylib
+#   assemble-jar               — downloads all four natives, runs ./gradlew build
+#                                with native tasks skipped (pre-placed artifacts)
 #
-# The final jar ships with all three binaries under
-# assets/ferrite/natives/{windows,linux,macos}/. RustBridge.java picks
-# the one matching the host OS at runtime and falls back cleanly on
-# unsupported platforms.
+# The final jar ships with all four binaries under
+# assets/ferrite/natives/{windows,linux,linux-aarch64,macos}/. RustBridge.java
+# picks the one matching the host OS and architecture at runtime and falls
+# back cleanly on unsupported platforms.
 
 name: build
 on: [pull_request, push]
@@ -53,6 +54,9 @@ jobs:
       - name: cargo test (parity fixtures)
         shell: bash
         run: cargo test --release --target x86_64-unknown-linux-gnu --manifest-path=rust/mod/Cargo.toml
+      - name: cargo test (debug profile, overflow and debug assertions on)
+        shell: bash
+        run: cargo test --target x86_64-unknown-linux-gnu --manifest-path=rust/mod/Cargo.toml
       - name: cargo build (x86_64-unknown-linux-gnu)
         shell: bash
         run: cargo build --release --target x86_64-unknown-linux-gnu --manifest-path=rust/mod/Cargo.toml
@@ -159,6 +163,22 @@ jobs:
       - name: assemble jar (skip rust build — natives already placed)
         shell: bash
         run: ./gradlew build -x buildRustLib -x copyRustDll
+      - name: jar carries all four natives and no native in the sources jar
+        shell: bash
+        run: |
+          jar=$(ls build/libs/ferrite-*.jar | grep -v -- '-sources\.jar$')
+          for p in \
+            assets/ferrite/natives/windows/rust_mod.dll \
+            assets/ferrite/natives/linux/librust_mod.so \
+            assets/ferrite/natives/linux-aarch64/librust_mod.so \
+            assets/ferrite/natives/macos/librust_mod.dylib; do
+            size=$(unzip -p "$jar" "$p" | wc -c)
+            echo "$p: $size bytes"
+            test "$size" -gt 100000 || { echo "::error::$p missing or truncated in $jar"; exit 1; }
+          done
+          if unzip -l build/libs/ferrite-*-sources.jar | grep -q 'assets/ferrite/natives/.*rust_mod'; then
+            echo "::error::sources jar contains compiled natives"; exit 1
+          fi
       - name: upload jar
         uses: actions/upload-artifact@v4
         with:

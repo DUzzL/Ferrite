@@ -26,6 +26,27 @@ public final class EntityCellIndex {
 	/** Oracle: sample 1 in N filtered queries; 0 disables. Default 16 while alpha. */
 	public static final int ORACLE_RATE = Integer.getInteger("ferrite.entityquery.oracle", 16);
 
+	/**
+	 * Distance a box reaches below the block position it belongs to, for
+	 * {@link CellHolder#ferrite$boxBelow()}. Never more than the box height:
+	 * a larger value means position and box are momentarily out of step,
+	 * and must not widen a section's padding.
+	 */
+	public static float boxBelow(int blockY, double boxMinY, double boxHeight) {
+		double below = blockY - boxMinY;
+		if (!(below > 0.0)) return 0.0f;
+		return (float) Math.min(below, boxHeight);
+	}
+
+	/**
+	 * Highest block Y a member can have while its box still reaches down
+	 * into a query box that ends at {@code queryMaxY}, plus the one block of
+	 * slack every bound of the filter carries.
+	 */
+	public static int maxBlockY(double queryMaxY, float maxBelow) {
+		return (int) Math.floor(queryMaxY + maxBelow) + 1;
+	}
+
 	// Server-thread counters, drained by EntityQueryMonitor.
 	public static long scanned;
 	public static long filteredOut;

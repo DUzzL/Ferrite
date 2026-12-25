@@ -317,7 +317,9 @@ public final class FerriteCommand {
 		CrammingDispatcher.ENABLED = true;
 		me.apika.apikaprobe.config.FerriteConfig.set(
 				me.apika.apikaprobe.config.FerriteConfig.KEY_CRAMMING, true, true);
-		String msg = "[cramming] Ferrite cramming enabled — batched Rust path active (vanilla cramming damage NOT applied)";
+		String msg = RustBridge.NATIVE_AVAILABLE
+				? "[cramming] Ferrite cramming enabled — batched Rust path active (vanilla maxEntityCramming damage applies)"
+				: "[cramming] Ferrite cramming enabled, but the native library is not loaded — vanilla cramming keeps running";
 		sendFeedback(ctx, msg, true);
 		ExampleMod.LOGGER.info(msg);
 		return Command.SINGLE_SUCCESS;
@@ -515,6 +517,7 @@ public final class FerriteCommand {
 	}
 
 	private static int ffmBench(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "ffm-bench")) return 0;
 		sendFeedback(ctx, "[ffm-bench] running JNI vs java.lang.foreign boundary bench (takes a few seconds)", false);
 		try {
 			for (me.apika.apikaprobe.bench.FfmBoundaryBench.Line line
@@ -532,6 +535,7 @@ public final class FerriteCommand {
 	}
 
 	private static int redstoneBench(com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "redstone-bench")) return 0;
 		int[] sizes = {100, 1000, 10000};
 		sendFeedback(ctx, "[redstone-bench] running (see latest.log for full results)", false);
 		ExampleMod.LOGGER.info("[redstone-bench] Phase 1 priority queue bench — gate: Rust ≥2× Java at N≥1000");
@@ -995,6 +999,7 @@ public final class FerriteCommand {
 	 *  output should match what vanilla's per-block compute would
 	 *  produce; we sample-check 16 random positions for parity. */
 	private static int densityBenchBuffer(CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "noise-buffer")) return 0;
 		final String name = "ferrite:terrain/final_density";
 		final int chunkMinX = 0;
 		final int chunkMinZ = 0;
@@ -1072,6 +1077,7 @@ public final class FerriteCommand {
 	}
 
 	private static int densityBenchRegion(CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "density-bench")) return 0;
 		final String name = "ferrite:terrain/final_density";
 		// Cell-corner grid: 4 × 97 × 4. Y range -64..320 at step 4 = 97
 		// inclusive cell-Y rows. Same shape NoiseChunk would corner-sample.
@@ -1159,6 +1165,7 @@ public final class FerriteCommand {
 	}
 
 	private static int densityDump(CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "density")) return 0;
 		String name = StringArgumentType.getString(ctx, "name").trim();
 		if (!name.contains(":")) name = "minecraft:" + name;
 		byte[] nameBytes = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -1177,6 +1184,7 @@ public final class FerriteCommand {
 	}
 
 	private static int densitySample(CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "density")) return 0;
 		String name = StringArgumentType.getString(ctx, "name").trim();
 		if (!name.contains(":")) name = "minecraft:" + name;
 		var pos = ctx.getSource().getPosition();
@@ -1263,6 +1271,7 @@ public final class FerriteCommand {
 	}
 
 	private static int reportBiomeRust(CommandContext<CommandSourceStack> ctx, int x, int y, int z) {
+		if (!requireNative(ctx, "biome-rust")) return 0;
 		int rustId = RustBridge.findBiomeAtBlockRust(x, y, z);
 		java.util.List<String> names = WorldgenStateBootstrap.registeredBiomeNames();
 		String rustName = (rustId < 0 || rustId >= names.size())
@@ -1312,6 +1321,7 @@ public final class FerriteCommand {
 	 * not chunk data.
 	 */
 	private static int biomePredict(CommandContext<CommandSourceStack> ctx, int radiusBlocks) {
+		if (!requireNative(ctx, "biome-predict")) return 0;
 		var pos = ctx.getSource().getPosition();
 		int cx = (int) pos.x();
 		int cy = (int) pos.y;
@@ -1396,6 +1406,7 @@ public final class FerriteCommand {
 	}
 
 	private static int prewarmOn(CommandContext<CommandSourceStack> ctx) {
+		if (!requireNative(ctx, "prewarm")) return 0;
 		ChunkPrewarmer.ENABLED = true;
 		ChunkPrewarmer.start();
 		// Auto-enable the router so cache hits actually short-circuit vanilla.
@@ -1604,7 +1615,7 @@ public final class FerriteCommand {
 	}
 
 	private static int pregenInflight(CommandContext<CommandSourceStack> ctx) {
-		int n = IntegerArgumentType.getInteger(ctx, "n");
+		int n = Math.max(1, IntegerArgumentType.getInteger(ctx, "n"));
 		PregenDriver.maxInflight = n;
 		sendFeedback(ctx, "[pregen] inflight cap set to " + n + " (applies to the next run)", false);
 		return 1;
@@ -2026,6 +2037,12 @@ public final class FerriteCommand {
 		sendFeedback(ctx, msg, false);
 		ExampleMod.LOGGER.info(msg);
 		return Command.SINGLE_SUCCESS;
+	}
+
+	private static boolean requireNative(CommandContext<CommandSourceStack> ctx, String tag) {
+		if (RustBridge.NATIVE_AVAILABLE) return true;
+		sendFeedback(ctx, "[" + tag + "] native unavailable", false);
+		return false;
 	}
 
 	private static void sendFeedback(

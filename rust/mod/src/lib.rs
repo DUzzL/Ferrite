@@ -9,6 +9,7 @@
 #![allow(clippy::manual_clamp)]
 
 mod engine;
+mod jni_guard;
 mod terrain;
 pub mod physics;
 mod physics_jni;

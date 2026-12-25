@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"package": "me.apika.apikaprobe.gametest.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"mixins": [
+		"CrammingBatchProbeMixin",
+		"RedstoneNativeProbeMixin",
+		"VanillaPushProbeMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

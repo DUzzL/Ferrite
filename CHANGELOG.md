@@ -10,6 +10,25 @@ marks pre-release research builds.
 ### Fixed
 - **Cramming crash with parallel entity ticking (#22).** Batches run before entity ticks; above 2048 mobs, vanilla cramming runs.
 - **Entity tick monitor crash with parallel entity ticking.** Shared counters are thread-safe.
+- **Mob cramming pushes and damage follow vanilla.** Pairs were pushed half as hard as vanilla, the damage roll counted a different set of entities, and sleeping mobs and mobs outside ticking range took part. Still mob against mob only: players, minecarts and boats next to a mob are not counted.
+- **Cramming no longer kills below the limit.** The batch decided every mob's damage from the counts at the start of the tick, so several mobs of one crowd could die in the same tick and 40 pigs in a 1x1 cell ended at 16 to 24. Vanilla always stops at 24. After the first death in a tick the remaining mobs are now checked the way vanilla does it.
+- **Climate tree is built like vanilla 26.3.** Node size 19 and vanilla's bucket order; the tree shape is tested against dumps from the 26.3 jar.
+- **Ore oracle and Lithium (#24).** Section copies go through the public constructor, which is where Lithium sets up its per-section data, and an oracle failure no longer aborts the feature.
+- **Furnaces filled from saved data or item components start smelting.** The ticker gate left them frozen until a block update.
+- **Entity queries find tall paintings and entities that grow in place.**
+- **A panic in native code no longer takes the JVM down.** Every native entry point catches it. Cramming, redstone, entity physics and surface rules then run the vanilla path for that call instead of applying a partial result.
+- **Malformed input at the JNI boundary.** Unaligned physics snapshots, truncated surface bytecode, backward jumps and oversized counts are rejected instead of read.
+- **Native library selection.** A JVM reporting `Darwin` got the Windows DLL; platforms without a bundled library now fall back to vanilla with one log line.
+- **`/ferrite` subcommands that need the native library (#21).** They report `native unavailable` instead of throwing.
+- **Opening a second world in one session.** Rust worldgen state is rebuilt per world, and per-world caches are released when the server stops. The entity query monitor kept the stopped server thread, and with it the whole closed world, in memory until the next world started.
+- **Pregen, server stop and crashes.** The driver no longer hangs on shutdown. A resumed run walks the square again from the centre and skips what is on disk: a finished chunk is written seconds later, so after a crash the checkpoint was thousands of chunks ahead of the region files and the resumed run left them out. The done marker is written after the level has been saved.
+
+### Changed
+- **`fabric.mod.json` requires Java 25**, matching the class files.
+- **The jar carries `LICENSES.md`** (third-party notices); the sources jar no longer carries the compiled natives.
+- **Local builds on Intel Macs** build the x86_64 library instead of the arm64 one.
+- **Tests run under Fabric Loader.** One test loads every server-side mixin target, so a mixin that no longer applies fails the build. Another loads the native library and sends a cramming batch across JNI.
+- **In-game tests.** `./gradlew runGameTest` starts a headless server and runs cramming, entity query, furnace and redstone scenarios against vanilla in a real level; `./gradlew build` runs them too. They live in `src/gametest` and are not part of the jar. `./gradlew runClientGameTest` opens a client window and switches between three worlds in one session; it is not part of `build`.
 
 ## [0.7.5-alpha] - 2026-10-23
 

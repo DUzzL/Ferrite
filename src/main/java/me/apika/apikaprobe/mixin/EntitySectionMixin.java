@@ -31,6 +31,9 @@ import me.apika.apikaprobe.spatial.SectionExtents;
  * cached position cannot put their box inside the query box, padded by
  * the section's max observed entity extents plus one block of floor
  * slack. Entities with an unset cache (Long.MIN_VALUE) always pass.
+ *
+ * Extents are reported when an entity is added and whenever its box
+ * grows (EntityCellMixin), so a member's box never exceeds them.
  */
 @Mixin(EntitySection.class)
 public abstract class EntitySectionMixin implements SectionExtents {
@@ -38,6 +41,7 @@ public abstract class EntitySectionMixin implements SectionExtents {
 
 	@Unique private float ferrite$maxHalfXZ = 0.0f;
 	@Unique private float ferrite$maxHeight = 0.0f;
+	@Unique private float ferrite$maxBelow = 0.0f;
 	@Unique private int ferrite$originX;
 	@Unique private int ferrite$originY;
 	@Unique private int ferrite$originZ;
@@ -89,19 +93,30 @@ public abstract class EntitySectionMixin implements SectionExtents {
 	}
 
 	@Override
-	public void ferrite$growExtents(float halfXZ, float height) {
+	public float ferrite$maxBelow() {
+		return ferrite$maxBelow;
+	}
+
+	@Override
+	public void ferrite$growExtents(float halfXZ, float height, float below) {
 		if (halfXZ > ferrite$maxHalfXZ) ferrite$maxHalfXZ = halfXZ;
 		if (height > ferrite$maxHeight) ferrite$maxHeight = height;
+		if (below > ferrite$maxBelow) ferrite$maxBelow = below;
 	}
 
 	@Inject(method = "add", at = @At("HEAD"))
 	private void ferrite$onAdd(EntityAccess entity, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
 		long packed = entity.blockPosition().asLong();
+		// A section change happens inside the position update, before the box
+		// follows: the box may be stale here, but its size is not, and the
+		// holder keeps the offset from the last time position and box agreed.
+		float below = 0.0f;
 		if (entity instanceof CellHolder holder) {
 			holder.ferrite$setPackedPos(packed);
+			below = holder.ferrite$boxBelow();
 		}
 		AABB bb = entity.getBoundingBox();
-		ferrite$growExtents((float) (Math.max(bb.getXsize(), bb.getZsize()) * 0.5), (float) bb.getYsize());
+		ferrite$growExtents((float) (Math.max(bb.getXsize(), bb.getZsize()) * 0.5), (float) bb.getYsize(), below);
 		if (ferrite$grid != null) {
 			// Appended at list tail: index = size before this add.
 			ferrite$grid.onAdd(entity, ferrite$list().size(), packed);
@@ -170,7 +185,7 @@ public abstract class EntitySectionMixin implements SectionExtents {
 		int minZ = Mth.floor(bb.minZ - ferrite$maxHalfXZ) - 1 - ferrite$originZ;
 		int maxZ = Mth.floor(bb.maxZ + ferrite$maxHalfXZ) + 1 - ferrite$originZ;
 		int minY = Mth.floor(bb.minY - ferrite$maxHeight) - 1 - ferrite$originY;
-		int maxY = Mth.floor(bb.maxY) + 1 - ferrite$originY;
+		int maxY = EntityCellIndex.maxBlockY(bb.maxY, ferrite$maxBelow) - ferrite$originY;
 
 		if (oracle) {
 			// Collect candidates from the grid, compare against a full
@@ -254,7 +269,7 @@ public abstract class EntitySectionMixin implements SectionExtents {
 		int minZ = Mth.floor(bb.minZ - ferrite$maxHalfXZ) - 1;
 		int maxZ = Mth.floor(bb.maxZ + ferrite$maxHalfXZ) + 1;
 		int minY = Mth.floor(bb.minY - ferrite$maxHeight) - 1;
-		int maxY = Mth.floor(bb.maxY) + 1;
+		int maxY = EntityCellIndex.maxBlockY(bb.maxY, ferrite$maxBelow);
 
 		for (EntityAccess entity : list) {
 			EntityCellIndex.scanned++;

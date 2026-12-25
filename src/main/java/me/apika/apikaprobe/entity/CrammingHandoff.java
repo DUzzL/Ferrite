@@ -15,23 +15,24 @@ import net.minecraft.world.phys.AABB;
  *
  * CrammingInput (stride = 40 B):
  *   +0   u32   entityId
- *   +4   u8    flags  (pushable | vehicle | passenger | noPhysics)
+ *   +4   u8    flags  (pushable | vehicle | passenger | noPhysics | noOwnPass | sleeping)
  *   +5   3B    pad
  *   +8   f64   x
  *   +16  f64   z
  *   +24  f32   aabbHalfWidth
  *   +28  f32   aabbMinY
  *   +32  f32   aabbMaxY
- *   +36  i32   rootVehicleId  (-1 if not riding anything)
+ *   +36  i32   rootVehicleId  (the entity's own id if not riding anything)
  *
  * CrammingResult (stride = 32 B):
  *   +0   u32   entityId (echo)
- *   +4   u32   pad
+ *   +4   u32   pushableCount  (size of the list vanilla's pushEntities
+ *                             would build, passengers included)
  *   +8   f64   accumDx
  *   +16  f64   accumDz
- *   +24  u32   neighborCount  (all overlapping pairs, debug-only)
- *   +28  u32   crowdedCount   (overlapping pushable non-passenger
- *                             pairs — vanilla's cramming-damage count)
+ *   +24  u32   neighborCount  (pairs that reached the push math, debug-only)
+ *   +28  u32   crowdedCount   (the non-passenger part of pushableCount —
+ *                             vanilla's cramming-damage count)
  */
 public final class CrammingHandoff {
 
@@ -44,6 +45,9 @@ public final class CrammingHandoff {
 	public static final int FLAG_VEHICLE     = 1 << 1;
 	public static final int FLAG_PASSENGER   = 1 << 2;
 	public static final int FLAG_NO_PHYSICS  = 1 << 3;
+	// The batch does not run this mob's own push pass (it does not tick).
+	public static final int FLAG_NO_OWN_PASS = 1 << 4;
+	public static final int FLAG_SLEEPING    = 1 << 5;
 
 	public static final ByteBuffer REQUEST_BUF =
 			ByteBuffer.allocateDirect(MAX_ENTITIES * REQUEST_STRIDE).order(ByteOrder.nativeOrder());
@@ -55,8 +59,10 @@ public final class CrammingHandoff {
 	/**
 	 * Fills REQUEST_BUF with one 40B entry per mob. Mobs with noPhysics or
 	 * passenger state are included (Rust skips them on the flags check).
+	 * {@code ownPass[i] == false} marks a mob that does not tick this tick,
+	 * so vanilla would not run its pushEntities.
 	 */
-	public static void buildRequests(List<? extends LivingEntity> mobs) {
+	public static void buildRequests(List<? extends LivingEntity> mobs, boolean[] ownPass) {
 		int n = mobs.size();
 		if (n > MAX_ENTITIES) {
 			throw new IllegalStateException("cramming input exceeds MAX_ENTITIES: " + n);
@@ -72,6 +78,8 @@ public final class CrammingHandoff {
 			if (e.isVehicle()) flags |= FLAG_VEHICLE;
 			if (e.isPassenger())    flags |= FLAG_PASSENGER;
 			if (e.noPhysics)          flags |= FLAG_NO_PHYSICS;
+			if (!ownPass[i])          flags |= FLAG_NO_OWN_PASS;
+			if (e.isSleeping())       flags |= FLAG_SLEEPING;
 
 			float halfWidth = (float) ((aabb.maxX - aabb.minX) * 0.5);
 
@@ -104,13 +112,31 @@ public final class CrammingHandoff {
 		REQUEST_BUF.flip();
 	}
 
+	/** No entity has this id; ids count up from 1. */
+	private static final int PENDING = -1;
+
+	/**
+	 * Marks the result buffer as not yet written. The kernel echoes every
+	 * request's entity id into its result before it does anything else and
+	 * zeroes all results if it fails part way, so after the call slot 0
+	 * holds the first mob's id exactly when the batch ran to the end.
+	 */
+	public static void markResultsPending() {
+		RESULT_BUF.putInt(0, PENDING);
+	}
+
+	/** True if the kernel completed the batch whose first mob has this id. */
+	public static boolean resultsComplete(int firstEntityId) {
+		return RESULT_BUF.getInt(0) == firstEntityId;
+	}
+
 	/**
 	 * Reads `count` result entries from RESULT_BUF into parallel caller
 	 * arrays. Zero per-call allocation. Array indices align with the
 	 * input-order index of each mob in the list passed to buildRequests.
 	 */
 	public static void readResults(int count, double[] outDx, double[] outDz,
-			int[] outNeighborCount, int[] outCrowdedCount) {
+			int[] outNeighborCount, int[] outPushableCount, int[] outCrowdedCount) {
 		if (count > MAX_ENTITIES) {
 			throw new IllegalStateException("cramming count exceeds MAX_ENTITIES");
 		}
@@ -120,6 +146,7 @@ public final class CrammingHandoff {
 			// +0 entityId — caller already knows it by index
 			outDx[i] = RESULT_BUF.getDouble(base + 8);
 			outDz[i] = RESULT_BUF.getDouble(base + 16);
+			outPushableCount[i] = RESULT_BUF.getInt(base + 4);
 			outNeighborCount[i] = RESULT_BUF.getInt(base + 24);
 			outCrowdedCount[i] = RESULT_BUF.getInt(base + 28);
 		}
